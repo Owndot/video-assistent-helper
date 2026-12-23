@@ -46,11 +46,14 @@ grep -q 'dataExtractionRules' <<<"$manifest" || { echo "dataExtractionRules miss
 grep -q 'fullBackupContent' <<<"$manifest" || { echo "fullBackupContent missing" >&2; exit 1; }
 grep -q 'allowBackup.*=false' <<<"$manifest" || { echo "allowBackup not false" >&2; exit 1; }
 if grep -q 'debuggable.*=true' <<<"$manifest"; then echo "test APK is debuggable" >&2; exit 1; fi
+# Erst vollständig lesen, dann suchen: „unzip | grep -q“ endet unter pipefail zufällig mit SIGPIPE und täuscht dann
+# eine fehlende Bibliothek vor oder übersieht eine enthaltene Testbibliothek.
+app_files="$(unzip -Z1 "$APP")"; test_files="$(unzip -Z1 "$TEST")"
 for abi in arm64-v8a x86_64; do
-  unzip -l "$APP" | grep -q "lib/$abi/libkadri_pairing_poc.so" || { echo "channel library missing for $abi" >&2; exit 1; }
+  grep -q "lib/$abi/libkadri_pairing_poc.so" <<<"$app_files" || { echo "channel library missing for $abi" >&2; exit 1; }
 done
-if unzip -l "$APP" | grep -q 'testinit'; then echo "test library inside the installable APK" >&2; exit 1; fi
-unzip -l "$TEST" | grep -q 'libkadri_pairing_poc_testinit.so' || { echo "test library missing in instrumentation APK" >&2; exit 1; }
+if grep -q 'testinit' <<<"$app_files"; then echo "test library inside the installable APK" >&2; exit 1; fi
+grep -q 'libkadri_pairing_poc_testinit.so' <<<"$test_files" || { echo "test library missing in instrumentation APK" >&2; exit 1; }
 for a in "$APP" "$TEST"; do
   echo "== $(basename "$a")  (Hash ändert sich mit jedem Build: Wegwerf-Signierer)"
   (cd "$OUT" && sha256 "apk/$(basename "$a")")

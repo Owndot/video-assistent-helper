@@ -18,5 +18,6 @@ grep -q "^package: name='$P4_PACKAGE' versionCode='$CODE'" <<<"$badging" || die 
 grep -q "application-label:'$P4_LABEL'" <<<"$badging" || die "unexpected label"
 if grep -q 'application-debuggable' <<<"$badging"; then die "debuggable"; fi
 if "$BT/apksigner" verify "$APK" >/dev/null 2>&1; then die "Gradle signed the P4 test app"; fi
-if unzip -l "$APK" | grep -q 'testinit'; then die "test library inside the P4 test app"; fi
+files="$(unzip -Z1 "$APK")"   # nicht „unzip | grep -q“: SIGPIPE unter pipefail würde den Fund verdecken
+if grep -q 'testinit' <<<"$files"; then die "test library inside the P4 test app"; fi
 echo "UNSIGNED $P4_PACKAGE versionCode=$CODE (not installable)"
