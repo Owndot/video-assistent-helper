@@ -253,11 +253,11 @@ public class MainActivity extends Activity {
 
         // Hinweis unten
         TextView foot = text(Tr.t("Sobald der Helper läuft und gekoppelt ist, steuern die Wischgesten im Kadri-Player links (Helligkeit) und rechts (Lautstärke) das Handy selbst. "
-                        + "Läuft er nicht, regelt der Player wie bisher nur das Video.\n\nDownloads über den Helper sind in dieser Testversion vorübergehend aus; "
-                        + "die Download-Wege des Browsers im Player bleiben.",
+                        + "Läuft er nicht, regelt der Player wie bisher nur das Video.\n\nMit ⬇ im Player speichert der gekoppelte Helper unterstützte Videos in Download/" + Downloads.FOLDER + ". "
+                        + "Die Download-Wege des Browsers bleiben.",
                 "As soon as the helper runs and is paired, swiping in the Kadri player on the left (brightness) and right (volume) controls the phone itself. "
-                        + "If it doesn't run, the player only adjusts the video as before.\n\nDownloads via the helper are temporarily off in this test version; "
-                        + "the browser's download options in the player remain."), 13, false, SUB);
+                        + "If it doesn't run, the player only adjusts the video as before.\n\nWith ⬇ in the player, the paired helper saves supported videos to Download/" + Downloads.FOLDER + ". "
+                        + "The browser's download options remain."), 13, false, SUB);
         foot.setAlpha(0.8f);
         foot.setPadding(dp(4), dp(10), dp(4), 0);
         root.addView(foot);
