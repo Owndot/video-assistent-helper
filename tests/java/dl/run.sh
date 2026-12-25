@@ -24,9 +24,12 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 SRC="${APP_SRC:-$ROOT/app/src/main/java}/de/evp/helfer"   # mutation.py setzt eine veränderte Kopie
 javac -d "$WORK/classes" -cp "$CP" \
-  $(ls "$SRC"/net/*.java | grep -v '/SafeHttp\.java$') "$SRC"/dl/*.java "$SRC"/ControlCommands.java \
+  $(ls "$SRC"/net/*.java | grep -vE '/(SafeHttp|EngineHttp)\.java$') "$SRC"/dl/*.java "$SRC"/ControlCommands.java \
   "$HERE"/de/evp/helfer/net/*.java "$HERE"/de/evp/helfer/dl/*.java
 mkdir -p "$WORK/files"
+# Wegwerf-TLS-Identität nur für diesen Lauf (Netzschicht des Systems: nur HTTPS), wird mit WORK gelöscht
+keytool -genkeypair -storetype PKCS12 -keystore "$WORK/server.p12" -storepass throwaway -keypass throwaway -alias server \
+  -keyalg EC -groupname secp256r1 -validity 1 -dname "CN=dl.example" -ext "SAN=dns:dl.example" > /dev/null 2>&1
 java -Xmx48m ${DL_JAVA_OPTS:-} -cp "$WORK/classes:$CP" de.evp.helfer.dl.TestDirectDownloads "$WORK/files"
 # P4c-3: Anzeige-Regeln des Fortschritts (Prozent nur aus exaktem Zähler/Nenner)
 java -cp "$WORK/classes" de.evp.helfer.dl.TestProgress

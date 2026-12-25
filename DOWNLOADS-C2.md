@@ -260,11 +260,14 @@ Von den API-26-Tests gefunden und behoben:
 ## Abweisung mit 403
 
 Manche Server geben eine öffentliche Datei dem Browser, der App aber nicht. Weist der Server den **ersten** Abruf mit 403 ab, folgt
-dieselbe Adresse deshalb höchstens dreimal in anderer Form, jede genau einmal und ohne Pause (`DirectDownloads.Form`):
+dieselbe Adresse deshalb höchstens fünfmal in anderer Form, jede genau einmal und ohne Pause (`DirectDownloads.Form`):
 
 1. wie ein Videoplayer (`SafeHttpClient.likePlayer()`, `Range: bytes=0-`), Kennung und Seitenherkunft wie übergeben;
 2. ebenso ohne Seitenherkunft – nur, wenn überhaupt eine mitging;
-3. wie beim ersten Mal, aber unter der eigenen Kennung der App (`Helper/1 …`) und ohne Seitenherkunft.
+3. wie beim ersten Mal, aber unter der eigenen Kennung der App (`Helper/1 …`) und ohne Seitenherkunft;
+4. ab Android 14 und nur bei https: über die Netzschicht, die Android selbst mitbringt (`SafeHttpClient.likeBrowser()`,
+   NETWORK-SECURITY-C1.md), sonst wie 1. Nicht, wenn im System ein Proxy eingetragen ist;
+5. ebenso ohne Seitenherkunft – nur, wenn überhaupt eine mitging.
 
 - Nie bei 401, 404 oder 410, nie nach einer Sicherheitsprüfung, nie mitten in einer Datei, nie mit Cookies oder Anmeldung.
 - 429 und Serverfehler beenden die Reihe sofort. Eine Hinweisseite (kein Videotyp) oder ein Teilbereich gilt nicht als Datei.
@@ -272,7 +275,8 @@ dieselbe Adresse deshalb höchstens dreimal in anderer Form, jede genau einmal u
   Speicher, Menge) sind dieselben wie bei 200. Fortgesetzt wird in der Form, die der Server angenommen hat.
 - Bringt keine Form etwas, bleibt es bei `http_403`. Der Status nennt die Antwortcodes je Form (`"tries":"403,403,206"`, 0 = keine
   Antwort) – nur Zahlen, keine Adresse.
-- Fähigkeit im Gerätestatus: `"mp4dl":{"v":1,"forms":1}`. Ältere Kadri-Versionen ignorieren das Feld.
+- Fähigkeit im Gerätestatus: `"mp4dl":{"v":1,"forms":1}`, mit der Netzschicht von Android `"forms":2`. Ältere Kadri-Versionen
+  ignorieren das Feld (die Stufe 2 lesen sie als „keine weiteren Formen“; auf den Ablauf in der App hat das keinen Einfluss).
 - Keine Zusage: Server, die Programme außerhalb des Browsers grundsätzlich erkennen, weisen die App weiterhin ab.
 
 ## Verbleibende Risiken

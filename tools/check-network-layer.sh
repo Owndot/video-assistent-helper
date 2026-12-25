@@ -5,6 +5,8 @@
 #  - der frühere ungehärtete Standardclient HttpClients existiert nicht mehr;
 #  - Testzugänge (NetRules.forLocalTests, SafeHttpClient.TestTls, der Paket-Konstruktor) werden im Produktivcode nur
 #    in ihren eigenen Definitionen genannt; produktiv entsteht der Client nur über SafeHttp/SafeHttpClient.strict.
+#  - die Netzschicht des Systems (android.net.http) nutzt nur EngineHttp.java; dorthin kommt eine Anfrage nur über
+#    SafeHttpClient (Prüfung von Adresse, Namen und jeder Weiterleitung), ohne Speicherort, Cache, QUIC und ohne ihr zu folgen;
 #  Phase C2 (direkte MP4-Downloads):
 #  - de.evp.helfer.dl, Mp4Downloads, ControlCommands und ChannelServer nutzen keinen anderen Netzwerkweg
 #    (HttpURLConnection/URLConnection, java.net.URL/Socket, DownloadManager, Fetcher, Downloads.start, WebView, Cookies);
@@ -32,6 +34,15 @@ if [ "${1:-}" = "--self-test" ]; then
   probe "test rules in production" de/evp/helfer/net/SafeHttp.java '// NetRules.forLocalTests(null, null, 1)'
   probe "test TLS in production" de/evp/helfer/net/SafeHttp.java '// new SafeHttpClient.TestTls(null, null, null)'
   probe "package constructor outside SafeHttpClient" de/evp/helfer/net/SafeHttp.java '// new SafeHttpClient(null, null, null)'
+  probe "system http engine outside EngineHttp" de/evp/helfer/net/SafeHttp.java '// android.net.http.HttpEngine e;'
+  probe "system http engine in the app" de/evp/helfer/Mp4Downloads.java 'import android.net.http.UrlRequest;'
+  probe "cronet library" de/evp/helfer/Fetcher.java '// org.chromium.net.CronetEngine e;'
+  probe "EngineHttp used past SafeHttpClient" de/evp/helfer/Mp4Downloads.java '// new EngineHttp(app).get(null, null, 1, null);'
+  probe "platform layer asked past SafeHttpClient" de/evp/helfer/net/SafeHttp.java '// PlatformHttp p;'
+  probe "engine follows redirects" de/evp/helfer/net/EngineHttp.java '// r.followRedirect();'
+  probe "engine with storage" de/evp/helfer/net/EngineHttp.java '// b.setStoragePath("x");'
+  probe "engine with QUIC" de/evp/helfer/net/EngineHttp.java '// b.setEnableQuic(true);'
+  probe "engine with cookies" de/evp/helfer/net/EngineHttp.java '// android.webkit.CookieManager c;'
   probe "HttpURLConnection in dl" de/evp/helfer/dl/DirectDownloads.java '// java.net.HttpURLConnection c;'
   probe "openConnection in dl" de/evp/helfer/dl/DirectDownloads.java '// new java.net.URL(u).openConnection();'
   probe "openStream in Mp4Downloads" de/evp/helfer/Mp4Downloads.java '// url.openStream();'
@@ -68,6 +79,17 @@ while IFS= read -r f; do add "OkHttpClient constructed outside SafeHttpClient.ja
 while IFS= read -r f; do add "NetRules.forLocalTests used in production: ${f#$MAIN/}"; done < <(grep -rl 'forLocalTests' "$MAIN" --include=*.java | grep -v "/$NET/NetRules\.java$" || true)
 while IFS= read -r f; do add "TestTls used in production: ${f#$MAIN/}"; done < <(grep -rl 'TestTls' "$MAIN" --include=*.java | grep -v "/$NET/SafeHttpClient\.java$" || true)
 while IFS= read -r f; do add "package-private SafeHttpClient constructor used: ${f#$MAIN/}"; done < <(grep -rl 'new SafeHttpClient(' "$MAIN" --include=*.java | grep -v "/$NET/SafeHttpClient\.java$" || true)
+# Netzschicht des Systems: nur EngineHttp.java, erzeugt nur in SafeHttp.java, gefragt nur von SafeHttpClient.java.
+ENGINE="$MAIN/$NET/EngineHttp.java"
+while IFS= read -r f; do add "system http engine outside EngineHttp.java: ${f#$MAIN/}"; done < <(grep -rlE 'android\.net\.http|org\.chromium|HttpEngine|CronetEngine' "$MAIN" --include=*.java | grep -v "/$NET/EngineHttp\.java$" || true)
+while IFS= read -r f; do add "EngineHttp used past SafeHttpClient: ${f#$MAIN/}"; done < <(grep -rlE '(^|[^A-Za-z0-9_])EngineHttp([^A-Za-z0-9_]|$)' "$MAIN" --include=*.java | grep -vE "/$NET/(EngineHttp|SafeHttp|PlatformHttp)\.java$" || true)
+while IFS= read -r f; do add "platform layer asked past SafeHttpClient: ${f#$MAIN/}"; done < <(grep -rlE '(^|[^A-Za-z0-9_])PlatformHttp([^A-Za-z0-9_]|$)' "$MAIN" --include=*.java | grep -vE "/$NET/(EngineHttp|SafeHttpClient|PlatformHttp)\.java$" || true)
+[ "$(grep -c 'EngineHttp' "$MAIN/$NET/SafeHttp.java")" = 1 ] && grep -qF 'SafeHttpClient.strict(() -> networkNat64(app), Build.VERSION.SDK_INT >= 34 ? new EngineHttp(app) : null)' "$MAIN/$NET/SafeHttp.java" \
+  || add "EngineHttp must only be handed to SafeHttpClient.strict"
+if grep -qE 'followRedirect|setStoragePath|setEnableQuic\(true|addQuicHint|HTTP_CACHE_(IN_MEMORY|DISK)|CookieManager|CookieHandler|allowDirectExecutor|UploadDataProvider' "$ENGINE"; then add "EngineHttp: forbidden engine option"; fi
+for need in 'HttpEngine.Builder.HTTP_CACHE_DISABLED, 0' 'setEnableQuic(false)' 'setCacheDisabled(true)' 'setHttpMethod("GET")' 'getDefaultProxy() == null'; do
+  grep -qF "$need" "$ENGINE" || add "EngineHttp: missing $need"
+done
 # Phase C2: kein ungeschützter Netzwerkweg für direkte Downloads und den Kanal.
 C2_FILES=("$MAIN/de/evp/helfer/Mp4Downloads.java" "$MAIN/de/evp/helfer/ControlCommands.java" "$MAIN/de/evp/helfer/ChannelServer.java")
 for f in "$MAIN"/de/evp/helfer/dl/*.java; do C2_FILES+=("$f"); done
@@ -115,4 +137,4 @@ SAFE="$MAIN/$NET/SafeHttpClient.java"
 grep -qE 'public[^;(]*OkHttpClient[^;(]*\(' "$SAFE" && add "SafeHttpClient exposes OkHttpClient"
 grep -qE '(public|protected)[^=;(]*(Interceptor|Dns|SocketFactory)[^;(]*\(' "$SAFE" && add "SafeHttpClient exposes interceptors, DNS or socket factory"
 if [ "${#problems[@]}" -gt 0 ]; then printf 'NETWORK LAYER GUARD: %s\n' "${problems[@]}" >&2; exit 1; fi
-echo "network layer guard: OK (OkHttp only via $NET, one hardened client, no test hooks in production code, C2 downloads only via SafeHttpClient)"
+echo "network layer guard: OK (OkHttp only via $NET, one hardened client, system http engine only behind it, no test hooks in production code, C2 downloads only via SafeHttpClient)"

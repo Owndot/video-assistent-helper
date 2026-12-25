@@ -22,7 +22,7 @@ fetch org/jetbrains/kotlin/kotlin-stdlib/2.2.21/kotlin-stdlib-2.2.21.jar 6558a3d
 CP="$CACHE/okhttp-jvm-5.5.1.jar:$CACHE/okio-jvm-3.18.1.jar:$CACHE/kotlin-stdlib-2.2.21.jar"
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 SRC="${APP_SRC:-$ROOT/app/src/main/java}/de/evp/helfer"   # mutation.py setzt eine veränderte Kopie
-javac -Xlint:all,-serial,-options -Werror -d "$WORK/c" -cp "$CP" $(ls "$SRC"/net/*.java | grep -v '/SafeHttp\.java$') "$SRC"/hls/*.java \
+javac -Xlint:all,-serial,-options -Werror -d "$WORK/c" -cp "$CP" $(ls "$SRC"/net/*.java | grep -vE '/(SafeHttp|EngineHttp)\.java$') "$SRC"/hls/*.java \
   "$SRC"/dl/*.java "$SRC"/ControlCommands.java "$SRC"/dash/*.java "$SRC"/dashdl/*.java \
   "$ROOT/tests/java/dl/de/evp/helfer/net/LocalTestClients.java" "$HERE"/de/evp/helfer/dashdl/*.java
 java -Xmx96m -Ddash.gate="$ROOT/tests/java/dash/fixtures/gate" -cp "$WORK/c:$CP" de.evp.helfer.dashdl.TestDashEngine "$FX" "$WORK/run"

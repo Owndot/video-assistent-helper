@@ -21,6 +21,6 @@ CP="$CACHE/okhttp-jvm-5.5.1.jar:$CACHE/okio-jvm-3.18.1.jar:$CACHE/kotlin-stdlib-
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 NET="$ROOT/app/src/main/java/de/evp/helfer/net"
 SRC="${P4A_SRC:-$HERE/src}"   # tools/mutation.py setzt eine veränderte Kopie
-javac -Xlint:-options -d "$WORK/c" -cp "$CP" $(ls "$NET"/*.java | grep -v '/SafeHttp\.java$') \
+javac -Xlint:-options -d "$WORK/c" -cp "$CP" $(ls "$NET"/*.java | grep -vE '/(SafeHttp|EngineHttp)\.java$') \
   "$ROOT/tests/java/dl/de/evp/helfer/net/LocalTestClients.java" "$SRC"/main/java/de/evp/helfer/hls/*.java "$SRC"/jvm/java/de/evp/helfer/hls/*.java "$HERE"/jvm-test/de/evp/helfer/hls/*.java
 java -Xmx64m -cp "$WORK/c:$CP" de.evp.helfer.hls.TestHls "$FX"

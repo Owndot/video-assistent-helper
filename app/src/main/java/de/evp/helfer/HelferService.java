@@ -331,7 +331,7 @@ public class HelferService extends Service implements ChannelServer.Host, Contro
         boolean overlayOk = Settings.canDrawOverlays(this);
         boolean writeOk = Settings.System.canWrite(this);
         float b = curBright >= 0 ? curBright : systemBright();
-        return ControlCommands.statusJson(appVersion(), overlayOk, writeOk, cur, max, b, hls == null ? null : hls.opus, dash != null, mp4 != null);
+        return ControlCommands.statusJson(appVersion(), overlayOk, writeOk, cur, max, b, hls == null ? null : hls.opus, dash != null, mp4 == null ? 0 : mp4.engine.forms());
     }
 
     private String appVersion() {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Negativ- und Funktionstests der sicheren Netzwerkschicht (de.evp.helfer.net) auf der JVM.
-# Übersetzt den Android-freien Kern (alles außer SafeHttp.java) gegen OkHttp 5.5.1 (JVM-Artefakt, gleiche Version wie
+# Übersetzt den Android-freien Kern (alles außer SafeHttp.java und EngineHttp.java) gegen OkHttp 5.5.1 (JVM-Artefakt, gleiche Version wie
 # die App) und führt die Tests mit begrenztem Heap aus. Abhängigkeiten von Maven Central mit festen SHA-256.
 # Aufruf: tests/java/net/run.sh [CACHE_DIR]
 set -euo pipefail
@@ -25,8 +25,8 @@ CP="$CACHE/okhttp-jvm-5.5.1.jar:$CACHE/okio-jvm-3.18.1.jar:$CACHE/kotlin-stdlib-
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 NET="$ROOT/app/src/main/java/de/evp/helfer/net"
-# Android-freier Kern: SafeHttp.java (Context, ConnectivityManager) gehört nicht dazu.
-javac -d "$WORK/classes" -cp "$CP" $(ls "$NET"/*.java | grep -v '/SafeHttp\.java$') "$HERE"/de/evp/helfer/net/*.java
+# Android-freier Kern: SafeHttp.java (Context, ConnectivityManager) und EngineHttp.java (HttpEngine, siehe tests/android_engine) gehören nicht dazu.
+javac -d "$WORK/classes" -cp "$CP" $(ls "$NET"/*.java | grep -vE '/(SafeHttp|EngineHttp)\.java$') "$HERE"/de/evp/helfer/net/*.java
 # Wegwerf-TLS-Identität nur für diesen Lauf (CN/SAN 127.0.0.1, dazu zwei Testnamen für HTTP/2), wird mit WORK gelöscht.
 keytool -genkeypair -storetype PKCS12 -keystore "$WORK/server.p12" -storepass throwaway -keypass throwaway -alias server \
   -keyalg EC -groupname secp256r1 -validity 1 -dname "CN=127.0.0.1" -ext "SAN=ip:127.0.0.1,dns:a.example,dns:b.example" > /dev/null 2>&1

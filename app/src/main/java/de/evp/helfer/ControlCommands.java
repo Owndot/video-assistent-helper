@@ -58,6 +58,8 @@ public final class ControlCommands {
         default String start(String id, String url, String name, RequestContext context) { return start(id, url, name); }
         String status(String id);
         String cancel(String id);
+        /** Stufe der weiteren Versuche nach einer Abweisung: 1 über den eigenen Client, 2 zusätzlich über die Netzschicht des Systems. */
+        default int forms() { return 1; }
     }
 
     /**
@@ -195,12 +197,13 @@ public final class ControlCommands {
     }
 
     /**
-     * Wie oben; {@code mp4} true: MP4-Downloads versuchen es nach einer Abweisung (403) in den weiteren Formen
-     * ({@code DirectDownloads.Form}) – dann zusätzlich {@code "mp4dl":{"v":1,"forms":1}}. Alte Kadri-Versionen ignorieren das Feld.
+     * Wie oben; {@code forms} (0 = keine MP4-Downloads): MP4-Downloads versuchen es nach einer Abweisung (403) in den weiteren
+     * Formen ({@code DirectDownloads.Form}) – dann zusätzlich {@code "mp4dl":{"v":1,"forms":1}}, mit der Netzschicht des Systems
+     * (ab Android 14) {@code "forms":2}. Alte Kadri-Versionen ignorieren das Feld.
      */
-    public static String statusJson(String appVersion, boolean overlay, boolean write, int volStep, int volMax, float bright, Boolean hlsOpus, boolean dash, boolean mp4) {
+    public static String statusJson(String appVersion, boolean overlay, boolean write, int volStep, int volMax, float bright, Boolean hlsOpus, boolean dash, int forms) {
         String s = statusJson(appVersion, overlay, write, volStep, volMax, bright, hlsOpus, dash);
-        return mp4 ? s.substring(0, s.length() - 1) + ",\"mp4dl\":{\"v\":1,\"forms\":1}}" : s;
+        return forms > 0 ? s.substring(0, s.length() - 1) + ",\"mp4dl\":{\"v\":1,\"forms\":" + forms + "}}" : s;
     }
 
     private static String statusJsonBase(String appVersion, boolean overlay, boolean write, int volStep, int volMax, float bright) {

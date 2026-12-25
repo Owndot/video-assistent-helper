@@ -56,7 +56,7 @@ fetch $C com/squareup/okio/okio-jvm/3.18.1/okio-jvm-3.18.1.jar b97b640557a650d15
 CP="$CP:$CACHE/okhttp-jvm-5.5.1.jar:$CACHE/okio-jvm-3.18.1.jar"
 SRC="${APP_SRC:-$ROOT/app/src/main/java}/de/evp/helfer"
 javac -nowarn -proc:none -d "$WORK/c" -cp "$ANDROID$CP" "$SRC"/hlsmux/*.java "$SRC"/hls/*.java "$SRC"/dash/*.java "$SRC"/dashdl/*.java \
-  $(ls "$SRC"/net/*.java | grep -v '/SafeHttp\.java$') "$SRC"/dl/*.java "$SRC"/ControlCommands.java \
+  $(ls "$SRC"/net/*.java | grep -vE '/(SafeHttp|EngineHttp)\.java$') "$SRC"/dl/*.java "$SRC"/ControlCommands.java \
   "$ROOT/tests/java/dl/de/evp/helfer/net/LocalTestClients.java" "$HERE"/remux/de/evp/helfer/dashdl/*.java
 java -Xmx${HLSMUX_XMX:-192m} -cp "$WORK/shim:$WORK/c$CP:$ANDROID" de.evp.helfer.dashdl.TestDashRemux "$FX" "$WORK/out" "$ROOT/poc/p4a-hls/tools/analyze.py"
 java -Xmx${HLSMUX_XMX:-192m} -cp "$WORK/shim:$WORK/c$CP:$ANDROID" de.evp.helfer.dashdl.TestDashEndToEnd "$FX" "$WORK/e2e" "$ROOT/poc/p4a-hls/tools/analyze.py"

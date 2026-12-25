@@ -489,6 +489,7 @@ public final class TestSafeHttp {
             }
         });
         player(server.getSocketFactory(), testTls);
+        platform();
         check("HTTPS: certificate not trusted by the system trust store is refused (strict client)", () -> {
             SSLServerSocket ss = (SSLServerSocket) server.getServerSocketFactory().createServerSocket(0, 50, LOOP);
             try (Server tlsSrv = new Server(ss)) {
@@ -498,6 +499,160 @@ public final class TestSafeHttp {
                 catch (javax.net.ssl.SSLException expected) { }
                 expect(tlsSrv.count("/ok") == 0, "request sent over untrusted TLS");
             }
+        });
+    }
+
+    /** Nachbildung der Netzschicht des Systems: beantwortet Adressen aus einer Tabelle und merkt sich jede Anfrage. */
+    static final class FakePlatform implements PlatformHttp {
+        final Map<String, java.util.function.Supplier<FakeAnswer>> pages = new LinkedHashMap<>();
+        final List<String> urls = new ArrayList<>();
+        final List<Map<String, String>> sent = new ArrayList<>();
+        final List<FakeAnswer> given = new ArrayList<>();
+        volatile boolean usable = true;
+        volatile java.util.concurrent.CountDownLatch hold;
+
+        FakePlatform page(String url, int code, String body, String... headers) { pages.put(url, () -> new FakeAnswer(code, body, headers)); return this; }
+        @Override public boolean usable() { return usable; }
+        @Override public Answer get(String url, Map<String, String> headers, long timeoutMs, SafeHttpClient.Cancellation cancellation) throws IOException {
+            urls.add(url);
+            sent.add(new LinkedHashMap<>(headers));
+            expect(timeoutMs > 0 && timeoutMs <= T, "timeout " + timeoutMs);
+            java.util.concurrent.CountDownLatch h = hold;
+            if (h != null) {
+                cancellation.attach(h::countDown);
+                try { h.await(); } catch (InterruptedException e) { throw new IOException(e); }
+                throw new java.io.InterruptedIOException("cancelled");
+            }
+            if (!pages.containsKey(url)) throw new IOException("no page");
+            FakeAnswer a = pages.get(url).get();
+            given.add(a);
+            return a;
+        }
+    }
+
+    static final class FakeAnswer implements Answer {
+        final int code; final byte[] body; final Map<String, String> h = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER); boolean closed;
+        FakeAnswer(int code, String body, String... headers) {
+            this.code = code; this.body = body.getBytes(StandardCharsets.UTF_8);
+            for (int i = 0; i < headers.length; i += 2) h.put(headers[i], headers[i + 1]);
+        }
+        @Override public int code() { return code; }
+        @Override public String header(String n) { return h.get(n); }
+        @Override public long headerBytes() { long n = 0; for (Map.Entry<String, String> e : h.entrySet()) n += e.getKey().length() + e.getValue().length() + 4; return n; }
+        @Override public long contentLength() { String v = h.get("Content-Length"); return v == null ? -1 : Long.parseLong(v); }
+        @Override public InputStream stream() { return new java.io.ByteArrayInputStream(body); }
+        @Override public void close() { closed = true; }
+    }
+
+    static SafeHttpClient browser(FakePlatform p, FakeDns dns) { return new SafeHttpClient(NetRules.strict(null), dns, null, p).likeBrowser(); }
+
+    /** Nach einer Abweisung über die Netzschicht des Systems ({@link SafeHttpClient#likeBrowser()}): dieselben Regeln vor jeder Anfrage. */
+    static void platform() {
+        final InetAddress pub, pub2, lan;
+        try { pub = ip("93.184.216.34"); pub2 = ip("2606:2800:220:1::1"); lan = ip("192.168.1.1"); } catch (UnknownHostException e) { throw new AssertionError(e); }
+        check("likeBrowser: only where the system has it and no proxy is set; the other forms never use it", () -> {
+            FakePlatform p = new FakePlatform().page("https://a.example/v", 200, "sys");
+            expect(new SafeHttpClient(NetRules.strict(null), new FakeDns(), null).likeBrowser() == null, "without platform");
+            expect(SafeHttpClient.strict(Collections::emptyList).likeBrowser() == null, "strict without platform");
+            p.usable = false;
+            expect(browser(p, new FakeDns()) == null, "proxy");
+            p.usable = true;
+            FakeDns dns = new FakeDns().answer("a.example", pub);
+            SafeHttpClient c = browser(p, dns);
+            p.usable = false;   // Proxy erst danach eingetragen: keine Anfrage
+            try { c.get("https://a.example/v", 10, T).close(); throw new AssertionError("proxy used"); } catch (IOException e) { expect(!(e instanceof NetBlockedException), "kind"); }
+            p.usable = true;
+            expect(p.urls.isEmpty(), "asked with proxy");
+            SafeHttpClient base = new SafeHttpClient(NetRules.strict(null), host -> { throw new UnknownHostException(host); }, null, p);
+            for (SafeHttpClient other : new SafeHttpClient[] {base, base.likePlayer(), base.withoutConnectionReuse(), base.likeBrowser().likePlayer()}) {
+                try { other.get("https://a.example/v", 10, T).close(); throw new AssertionError("answered"); } catch (UnknownHostException expected) { }
+            }
+            expect(p.urls.isEmpty(), "other forms went through the platform");
+            expect(body(new SafeHttpClient(NetRules.strict(null), dns, null, p).withoutConnectionReuse().likeBrowser().get("https://a.example/v", 10, T)).equals("sys"), "answer");
+        });
+        check("likeBrowser: request carries exactly the known headers, no credentials; range, If-Range and metadata", () -> {
+            FakePlatform p = new FakePlatform().page("https://a.example/v?sig=1", 206, "0123", "Content-Type", "video/mp4", "content-range", "bytes 5-8/9", "ETag", "\"x\"", "Content-Length", "4");
+            SafeHttpClient c = browser(p, new FakeDns().answer("a.example", pub, pub2));
+            RequestContext ctx = RequestContext.of("https://page.example/", "Mozilla/5.0 (Linux; Android 10; K) Test");
+            try (SafeResponse r = c.get("https://a.example/v?sig=1#x", 5, 8, "\"x\"", 10, T, null, ctx)) {
+                expect(r.code() == 206 && r.contentLength() == 4 && "bytes 5-8/9".equals(r.contentRange()) && "\"x\"".equals(r.etag()) && "video/mp4".equals(r.contentType()), "metadata");
+                expect(new String(r.body().readAllBytes(), StandardCharsets.UTF_8).equals("0123"), "body");
+            }
+            Map<String, String> h = p.sent.get(0);
+            java.util.Set<String> names = new java.util.TreeSet<>(h.keySet());
+            names.remove("Accept-Language");
+            expect(names.equals(new java.util.TreeSet<>(Arrays.asList("User-Agent", "Accept", "Accept-Encoding", "Referer", "Range", "If-Range"))), "headers " + h.keySet());
+            expect(h.get("Range").equals("bytes=5-8") && h.get("If-Range").equals("\"x\"") && h.get("Accept-Encoding").equals("identity") && h.get("Referer").equals("https://page.example/") && h.get("User-Agent").startsWith("Mozilla/"), "values " + h);
+            expect(p.urls.equals(Collections.singletonList("https://a.example/v?sig=1")), "url " + p.urls);
+        });
+        check("likeBrowser: only HTTPS and only names whose addresses are all public; nothing is sent otherwise", () -> {
+            FakePlatform p = new FakePlatform();
+            FakeDns dns = new FakeDns().answer("a.example", pub).answer("lan.example", lan).answer("mix.example", pub, lan).answer("six.example", ip("fd00::1")).answer("map.example", ip("::ffff:10.0.0.1"));
+            SafeHttpClient c = browser(p, dns);
+            Object[][] cases = {
+                {"http://a.example/v", NetBlockedException.Reason.SCHEME}, {"https://a.example:8443/v", NetBlockedException.Reason.PORT}, {"https://u:p@a.example/v", NetBlockedException.Reason.CREDENTIALS_IN_URL},
+                {"https://93.184.216.34/v", NetBlockedException.Reason.HOST_NAME}, {"https://192.168.1.1/v", NetBlockedException.Reason.ADDRESS}, {"https://[::1]/v", NetBlockedException.Reason.ADDRESS},
+                {"https://localhost/v", NetBlockedException.Reason.HOST_NAME}, {"https://nas.local/v", NetBlockedException.Reason.HOST_NAME},
+                {"https://lan.example/v", NetBlockedException.Reason.ADDRESS}, {"https://mix.example/v", NetBlockedException.Reason.ADDRESS},
+                {"https://six.example/v", NetBlockedException.Reason.ADDRESS}, {"https://map.example/v", NetBlockedException.Reason.ADDRESS},
+            };
+            for (Object[] k : cases) {
+                NetBlockedException.Reason r = blocked(() -> c.get((String) k[0], 10, T).close());
+                expect(r == k[1], k[0] + " -> " + r);
+            }
+            expect(p.urls.isEmpty(), "sent " + p.urls);
+        });
+        check("likeBrowser: every redirect is checked and asked anew by us, names resolved again for each step", () -> {
+            FakePlatform p = new FakePlatform()
+                .page("https://a.example/ok", 302, "", "Location", "https://b.example/end").page("https://b.example/end", 200, "end")
+                .page("https://a.example/same", 307, "", "location", "/rel").page("https://a.example/rel", 200, "rel")
+                .page("https://a.example/lan", 302, "", "Location", "https://192.168.1.1/x").page("https://a.example/name", 302, "", "Location", "https://lan.example/x")
+                .page("https://a.example/http", 302, "", "Location", "http://b.example/end").page("https://a.example/port", 302, "", "Location", "https://b.example:444/end")
+                .page("https://a.example/cred", 302, "", "Location", "https://u:p@b.example/end").page("https://a.example/none", 302, "")
+                .page("https://a.example/loop", 302, "", "Location", "/loop").page("https://turn.example/v", 302, "", "Location", "/v2");
+            FakeDns dns = new FakeDns().answer("a.example", pub).answer("b.example", pub2).answer("lan.example", lan).answer("turn.example", pub).answer("turn.example", lan);
+            SafeHttpClient c = browser(p, dns);
+            RequestContext ctx = RequestContext.of("https://page.example/", null);
+            try (SafeResponse r = c.get("https://a.example/ok", -1, -1, null, 10, T, null, ctx)) { expect(r.url().equals("https://b.example/end") && r.code() == 200, "end " + r.url()); }
+            expect("https://page.example/".equals(p.sent.get(0).get("Referer")) && p.sent.get(1).get("Referer") == null, "referer only to the first host");
+            try (SafeResponse r = c.get("https://a.example/same", 10, T)) { expect(r.url().equals("https://a.example/rel"), "relative"); }
+            Object[][] cases = {
+                {"lan", NetBlockedException.Reason.ADDRESS}, {"name", NetBlockedException.Reason.ADDRESS}, {"http", NetBlockedException.Reason.DOWNGRADE}, {"port", NetBlockedException.Reason.PORT},
+                {"cred", NetBlockedException.Reason.CREDENTIALS_IN_URL}, {"none", NetBlockedException.Reason.REDIRECT_WITHOUT_LOCATION}, {"loop", NetBlockedException.Reason.TOO_MANY_REDIRECTS},
+            };
+            for (Object[] k : cases) {
+                p.urls.clear();
+                NetBlockedException.Reason r = blocked(() -> c.get("https://a.example/" + k[0], 10, T).close());
+                expect(r == k[1], k[0] + " -> " + r);
+                expect(p.urls.size() == (k[0].equals("loop") ? SafeHttpClient.MAX_REDIRECTS + 1 : 1), k[0] + " asked " + p.urls);
+            }
+            p.urls.clear();   // Name zeigt beim zweiten Schritt auf das eigene Netz
+            expect(blocked(() -> c.get("https://turn.example/v", 10, T).close()) == NetBlockedException.Reason.ADDRESS && p.urls.size() == 1, "rebinding between steps " + p.urls);
+            for (int i = 0; i < p.given.size(); i++) if (p.given.get(i).code == 302 || p.given.get(i).code == 307) expect(p.given.get(i).closed, "redirect answer left open");
+        });
+        check("likeBrowser: header and body limits, unknown host stays an ordinary network error", () -> {
+            FakePlatform p = new FakePlatform().page("https://a.example/hdr", 200, "x", "X-Big", "y".repeat(40 << 10)).page("https://a.example/big", 200, "x", "Content-Length", "11").page("https://a.example/more", 200, "0123456789AB");
+            SafeHttpClient c = browser(p, new FakeDns().answer("a.example", pub));
+            expect(blocked(() -> c.get("https://a.example/hdr", 10, T).close()) == NetBlockedException.Reason.HEADERS_TOO_LARGE, "headers");
+            expect(blocked(() -> c.get("https://a.example/big", 10, T).close()) == NetBlockedException.Reason.BODY_TOO_LARGE, "declared");
+            expect(p.given.get(0).closed && p.given.get(1).closed, "left open");
+            expect(blocked(() -> { try (SafeResponse r = c.get("https://a.example/more", 10, T)) { byte[] b = new byte[64]; for (int i = 0; i < 40 && r.body().read(b) >= 0; i++) { } } }) == NetBlockedException.Reason.BODY_TOO_LARGE, "streamed");
+            try { c.get("https://unknown.example/v", 10, T).close(); throw new AssertionError("answered"); } catch (UnknownHostException e) { expect(NetBlockedException.find(e) == null, "kind"); }
+        });
+        check("likeBrowser: cancel before and during the request", () -> {
+            FakePlatform p = new FakePlatform();
+            SafeHttpClient c = browser(p, new FakeDns().answer("a.example", pub));
+            SafeHttpClient.Cancellation before = new SafeHttpClient.Cancellation();
+            before.cancel();
+            try { c.get("https://a.example/v", -1, -1, 10, T, before).close(); throw new AssertionError("answered"); } catch (java.io.InterruptedIOException expected) { }
+            expect(p.urls.isEmpty(), "sent after cancel");
+            p.hold = new java.util.concurrent.CountDownLatch(1);
+            SafeHttpClient.Cancellation during = new SafeHttpClient.Cancellation();
+            Thread t = new Thread(() -> { while (p.urls.isEmpty()) Thread.yield(); during.cancel(); });
+            t.start();
+            try { c.get("https://a.example/v", -1, -1, 10, T, during).close(); throw new AssertionError("answered"); } catch (java.io.InterruptedIOException expected) { }
+            t.join();
+            expect(during.isCancelled(), "cancelled");
         });
     }
 

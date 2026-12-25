@@ -52,20 +52,23 @@ MUTATIONS = [
      'private static void write(OutputStream out, byte[] b, int n) throws IOException {\n        out.write(b, 0, n);'),
     ('resume without strong ETag', DL, 'if (resumes >= MAX_RESUMES || etag == null) throw new Fail("network", interrupted, true);', 'if (resumes >= MAX_RESUMES) throw new Fail("network", interrupted, true);'),
     ('weak or invalid etag accepted', DL, 'return SafeHttpClient.isStrongEtag(etag) ? etag : null;', 'return etag;'),
-    ('If-Range not sent', DL, 'response = client(job.form).get(finalUrl, job.bytes, total - 1, etag, total, callTimeoutMs, job.cancel,',
-     'response = client(job.form).get(finalUrl, job.bytes, total - 1, null, total, callTimeoutMs, job.cancel,'),
+    ('If-Range not sent', DL, 'response = by.get(finalUrl, job.bytes, total - 1, etag, total, callTimeoutMs, job.cancel,',
+     'response = by.get(finalUrl, job.bytes, total - 1, null, total, callTimeoutMs, job.cancel,'),
     # Weitere Formen nach einer Abweisung (403): begrenzt, nur 403, nie ein Teil oder eine Hinweisseite als Datei
     ('forms also after 404', DL, 'if (r.code() != 403) return r;', 'if (r.code() != 403 && r.code() != 404) return r;'),
     ('forms go on after overload', DL, 'if (Retry.transientStatus(code)) break;', ''),
-    ('forms repeat an identical request', DL, 'if (!f.differs(given, url)) continue;', ''),
+    ('forms repeat an identical request', DL, 'f.differs(given, url) ? client(f) : null;', 'client(f);'),
     # Nicht als Probe: checkCancelled vor jeder Form ist die zweite Absicherung (ein abgebrochenes Token bricht jeden späteren Aufruf ab)
     ('partial range taken as the whole file', DL, ' && Long.parseLong(m.group(2)) == total - 1 && r.contentLength() == total;', ';'),
     # multipart/byteranges: keine eigene Probe, der Typ gehört nicht zu acceptedType (geprüft im Test „forms“)
     ('page taken as the file', DL, ' && r.contentLength() > 0 && acceptedType(r.contentType())) {', ') {'),
     ('206 accepted without a range request', DL, 'if (f == null || f == Form.OWN_NAME || r.code() != 206) return false;', 'if (r.code() != 206) return false;'),
-    ('resume in another form', DL, 'response = client(job.form).get(finalUrl', 'response = http.get(finalUrl'),
-    ('own name still with the browser identification', DL, 'this == PLAYER_NO_REFERER ? given.withoutReferer() : RequestContext.NONE;', 'given.withoutReferer();'),
-    ('page origin kept in the form without it', DL, 'this == PLAYER_NO_REFERER ? given.withoutReferer() : RequestContext.NONE;', 'this == PLAYER_NO_REFERER ? given : RequestContext.NONE;'),
+    ('resume in another form', DL, 'SafeHttpClient by = client(job.form);', 'SafeHttpClient by = http;'),
+    ('own name still with the browser identification', DL, 'this == OWN_NAME ? RequestContext.NONE : given.withoutReferer();', 'given.withoutReferer();'),
+    ('page origin kept in the form without it', DL, 'this == OWN_NAME ? RequestContext.NONE : given.withoutReferer();', 'this == OWN_NAME ? RequestContext.NONE : given;'),
+    # Netzschicht des Systems als letzte Form
+    ('system layer offered for plain HTTP', DL, 'if (system() && !https) return false;', ''),
+    ('system layer resumed over the own client', DL, 'f.system() ? http.likeBrowser() : player;', 'player;'),
     ('accepted form not remembered for the restart', DL, '                job.context = as;\n', ''),
     # Anfragekontext (Referer der Seitenherkunft): nie an einen anderen Host nach Weiterleitung, nie HTTPS-Seite -> HTTP-Ziel
     ('Referer an fremden Host nach Weiterleitung', NET, 'current.host().equals(firstHost) ? ctx.refererFor(current.isHttps()) : null',

@@ -5,23 +5,21 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 
-import okhttp3.Response;
-
 /**
  * Antwort des {@link SafeHttpClient}: Status, wenige Metadaten-Header und ein einmal lesbarer, größenbegrenzter
  * Rumpf-Stream (kein Puffern der ganzen Antwort). Muss geschlossen werden.
  */
 public final class SafeResponse implements Closeable {
-    private final Response response;
+    private final Answer response;
     private final String url;
     private final long maxBodyBytes;
     private InputStream body;
 
-    SafeResponse(Response response, String url, long maxBodyBytes) throws NetBlockedException {
+    SafeResponse(Answer response, String url, long maxBodyBytes) throws NetBlockedException {
         this.response = response;
         this.url = url;
         this.maxBodyBytes = maxBodyBytes;
-        long declared = response.body().contentLength();
+        long declared = response.contentLength();
         if (declared > maxBodyBytes) {
             response.close();
             throw new NetBlockedException(NetBlockedException.Reason.BODY_TOO_LARGE, declared + " > " + maxBodyBytes);
@@ -34,7 +32,7 @@ public final class SafeResponse implements Closeable {
     public String url() { return url; }
 
     /** Länge laut Server, -1 wenn unbekannt (z. B. chunked). */
-    public long contentLength() { return response.body().contentLength(); }
+    public long contentLength() { return response.contentLength(); }
 
     public String contentType() { return response.header("Content-Type"); }
     public String contentRange() { return response.header("Content-Range"); }
@@ -45,7 +43,7 @@ public final class SafeResponse implements Closeable {
 
     /** Rumpf als Stream; bricht mit {@link NetBlockedException} (BODY_TOO_LARGE) ab, sobald die Grenze überschritten wird. */
     public synchronized InputStream body() {
-        if (body == null) body = new Bounded(response.body().byteStream(), maxBodyBytes);
+        if (body == null) body = new Bounded(response.stream(), maxBodyBytes);
         return body;
     }
 

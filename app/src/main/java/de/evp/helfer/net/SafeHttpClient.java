@@ -1,6 +1,7 @@
 package de.evp.helfer.net;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.Proxy;
 import java.net.Socket;
@@ -8,7 +9,9 @@ import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -45,7 +48,8 @@ import okhttp3.Response;
  * Zugangsdaten-Header, keine automatischen Wiederholungen (eine zweite Netzwerkanfrage innerhalb eines Aufrufs wird
  * abgelehnt), nur HTTP/1.1 (keine HTTP/2-Verbindungsbündelung über Hostnamen hinweg, Gegendruck über TCP statt eines
  * 16-MiB-Empfangsfensters), begrenzte Zeiten, Header- und Rumpfgrößen, kein transparentes gzip. Einzige Ausnahme beim
- * Protokoll ist {@link #likePlayer()} (HTTP/2 ohne Bündelung, alle Prüfschichten unverändert).
+ * Protokoll ist {@link #likePlayer()} (HTTP/2 ohne Bündelung, alle Prüfschichten unverändert). Nach einer Abweisung kann
+ * dieselbe Anfrage über die Netzschicht des Systems gehen ({@link #likeBrowser()}, dort stehen die Unterschiede).
  *
  * Der OkHttp-Client ist nicht zugänglich: keine Methode gibt ihn, seinen Builder oder seine Interceptoren heraus.
  */
@@ -83,10 +87,18 @@ public final class SafeHttpClient {
 
     private final NetRules rules;
     private final OkHttpClient client;
-    private final boolean player;   // Anfrageform eines Videoplayers (#likePlayer)
+    private final Resolver resolver;
+    private final boolean player;          // Anfrageform eines Videoplayers (#likePlayer)
+    private final PlatformHttp platform;   // Netzschicht des Systems; null = nicht vorhanden
+    private final boolean browser;         // Anfragen gehen über sie (#likeBrowser)
 
-    SafeHttpClient(NetRules rules, Resolver resolver, TestTls testTls) {
+    SafeHttpClient(NetRules rules, Resolver resolver, TestTls testTls) { this(rules, resolver, testTls, null); }
+
+    SafeHttpClient(NetRules rules, Resolver resolver, TestTls testTls, PlatformHttp platform) {
         this.rules = rules;
+        this.resolver = resolver;
+        this.platform = platform;
+        this.browser = false;
         OkHttpClient.Builder b = new OkHttpClient.Builder()
             .dns(dns(rules, resolver))
             .socketFactory(new GuardedSocketFactory(rules))
@@ -112,7 +124,14 @@ public final class SafeHttpClient {
         this.player = false;
     }
 
-    private SafeHttpClient(NetRules rules, OkHttpClient client, boolean player) { this.rules = rules; this.client = client; this.player = player; }
+    private SafeHttpClient(SafeHttpClient from, OkHttpClient client, boolean player, boolean browser) {
+        this.rules = from.rules;
+        this.resolver = from.resolver;
+        this.platform = from.platform;
+        this.client = client;
+        this.player = player;
+        this.browser = browser;
+    }
 
     /**
      * Derselbe gehärtete Client ohne Wiederverwendung von Verbindungen (eigener Pool, der nichts aufbewahrt: jede
@@ -123,7 +142,7 @@ public final class SafeHttpClient {
      * Interceptoren und Ereignisse bleiben unverändert.
      */
     public SafeHttpClient withoutConnectionReuse() {
-        return new SafeHttpClient(rules, client.newBuilder().connectionPool(new ConnectionPool(0, 1, TimeUnit.SECONDS)).build(), player);
+        return new SafeHttpClient(this, client.newBuilder().connectionPool(new ConnectionPool(0, 1, TimeUnit.SECONDS)).build(), player, browser);
     }
 
     /**
@@ -147,8 +166,27 @@ public final class SafeHttpClient {
             .connectionPool(new ConnectionPool(0, 1, TimeUnit.SECONDS));
         b.networkInterceptors().clear();
         b.addNetworkInterceptor(networkGuard(rules, true));
-        return new SafeHttpClient(rules, b.build(), true);
+        return new SafeHttpClient(this, b.build(), true, false);
     }
+
+    /**
+     * Derselbe Client, dessen Anfragen über die Netzschicht des Systems gehen ({@link PlatformHttp}, Android 14 und neuer): dieselbe,
+     * mit der ein Browser lädt. Nur für den begrenzten Versuch nach einer Abweisung – manche Server lassen eine öffentliche Datei nur
+     * so laden. null, wenn es sie auf diesem Gerät nicht gibt oder gerade ein Proxy eingetragen ist.
+     * <ul>
+     *   <li>Unverändert: Prüfung der Ausgangsadresse und jeder Weiterleitung (von Hand, höchstens {@link #MAX_REDIRECTS}), alle
+     *       Adressen des Namens müssen zulässig sein, keine Cookies, keine Anmeldung, kein Cache, kein Proxy, Zeit- und Größengrenzen.</li>
+     *   <li>Anders: Die Adresse, mit der sie sich dann verbindet, lässt sich weder vorgeben noch ansehen. Darum <b>nur HTTPS</b> und nur
+     *       Namen: Wechselt die Namensauflösung nach der Prüfung auf ein Ziel im eigenen Netz, scheitert der Verbindungsaufbau am
+     *       Zertifikat, bevor eine Anfrage hinausgeht.</li>
+     * </ul>
+     */
+    public SafeHttpClient likeBrowser() {
+        return platform == null || !platform.usable() ? null : new SafeHttpClient(this, client, false, true);
+    }
+
+    /** Gibt es {@link #likeBrowser()} auf diesem Gerät grundsätzlich? */
+    public boolean hasBrowserLayer() { return platform != null; }
 
     /** Sprache des Geräts in der üblichen Form ({@code de-DE,de;q=0.9}); nichts bei ungewöhnlichen Werten. */
     static String acceptLanguage(java.util.Locale l) {
@@ -176,7 +214,12 @@ public final class SafeHttpClient {
     }
 
     /** Produktiver Client: strenge Regeln, Systemresolver, System-Vertrauen. */
-    static SafeHttpClient strict(NetRules.Nat64Source nat64) { return new SafeHttpClient(NetRules.strict(nat64), SYSTEM_RESOLVER, null); }
+    static SafeHttpClient strict(NetRules.Nat64Source nat64) { return strict(nat64, null); }
+
+    /** Ebenso, mit der Netzschicht des Systems für {@link #likeBrowser()} (null = nicht vorhanden). */
+    static SafeHttpClient strict(NetRules.Nat64Source nat64, PlatformHttp platform) {
+        return new SafeHttpClient(NetRules.strict(nat64), SYSTEM_RESOLVER, null, platform);
+    }
 
     static Dns dns(NetRules rules, Resolver resolver) {
         return host -> {
@@ -231,19 +274,20 @@ public final class SafeHttpClient {
      * abgebrochenes Token bricht auch jeden späteren Aufruf mit diesem Token sofort ab.
      */
     public static final class Cancellation {
-        private Call call;
+        private Runnable stop;
         private boolean cancelled;
 
-        public synchronized void cancel() {
-            cancelled = true;
-            if (call != null) call.cancel();
+        public void cancel() {
+            Runnable now;
+            synchronized (this) { cancelled = true; now = stop; }
+            if (now != null) now.run();   // außerhalb der Sperre: darf auf die Anfrage warten
         }
 
         public synchronized boolean isCancelled() { return cancelled; }
 
-        synchronized void attach(Call c) throws IOException {
+        synchronized void attach(Runnable stop) throws IOException {
             if (cancelled) throw new java.io.InterruptedIOException("cancelled");
-            call = c;
+            this.stop = stop;
         }
     }
 
@@ -299,36 +343,32 @@ public final class SafeHttpClient {
         final String firstHost = current.host();
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
         for (int hop = 0; ; hop++) {
-            Request.Builder rb = new Request.Builder().url(current).get()
-                .header("User-Agent", ctx.userAgent != null ? ctx.userAgent : USER_AGENT)
-                .header("Accept-Encoding", "identity")
-                .tag(Attempts.class, new Attempts());
-            if (player) {
-                rb.header("Accept", "*/*");
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("User-Agent", ctx.userAgent != null ? ctx.userAgent : USER_AGENT);
+            headers.put("Accept-Encoding", "identity");
+            if (player || browser) {
+                headers.put("Accept", "*/*");
                 String language = acceptLanguage(java.util.Locale.getDefault());
-                if (language != null) rb.header("Accept-Language", language);
+                if (language != null) headers.put("Accept-Language", language);
             }
             String referer = current.host().equals(firstHost) ? ctx.refererFor(current.isHttps()) : null;
-            if (referer != null) rb.header("Referer", referer);
-            if (rangeStart >= 0) rb.header("Range", "bytes=" + rangeStart + "-" + (rangeEnd >= 0 ? String.valueOf(rangeEnd) : ""));
-            if (ifRange != null) rb.header("If-Range", ifRange);
-            Call call = client.newCall(rb.build());
+            if (referer != null) headers.put("Referer", referer);
+            if (rangeStart >= 0) headers.put("Range", "bytes=" + rangeStart + "-" + (rangeEnd >= 0 ? String.valueOf(rangeEnd) : ""));
+            if (ifRange != null) headers.put("If-Range", ifRange);
             long remaining = deadline - System.nanoTime();
             if (remaining <= 0) throw new java.io.InterruptedIOException("timeout");
-            call.timeout().timeout(remaining, TimeUnit.NANOSECONDS);
-            if (cancellation != null) cancellation.attach(call);
-            Response response;
+            Answer answer;
             try {
-                response = call.execute();
+                answer = browser ? viaPlatform(current, headers, remaining, cancellation) : viaOkHttp(current, headers, remaining, cancellation);
             } catch (IOException e) {
                 NetBlockedException blocked = NetBlockedException.find(e);
                 if (blocked != null) throw blocked;
                 throw e;
             }
-            int code = response.code();
+            int code = answer.code();
             if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                String location = response.header("Location");
-                response.close();
+                String location = answer.header("Location");
+                answer.close();
                 if (location == null || location.isEmpty()) throw new NetBlockedException(NetBlockedException.Reason.REDIRECT_WITHOUT_LOCATION, String.valueOf(code));
                 if (hop >= MAX_REDIRECTS) throw new NetBlockedException(NetBlockedException.Reason.TOO_MANY_REDIRECTS, String.valueOf(hop + 1));
                 HttpUrl next = current.resolve(location);
@@ -338,7 +378,45 @@ public final class SafeHttpClient {
                 current = next;
                 continue;
             }
-            return new SafeResponse(response, current.toString(), maxBodyBytes);
+            return new SafeResponse(answer, current.toString(), maxBodyBytes);
         }
+    }
+
+    private Answer viaOkHttp(HttpUrl url, Map<String, String> headers, long remainingNanos, Cancellation cancellation) throws IOException {
+        Request.Builder rb = new Request.Builder().url(url).get().tag(Attempts.class, new Attempts());
+        for (Map.Entry<String, String> h : headers.entrySet()) rb.header(h.getKey(), h.getValue());
+        Call call = client.newCall(rb.build());
+        call.timeout().timeout(remainingNanos, TimeUnit.NANOSECONDS);
+        if (cancellation != null) cancellation.attach(call::cancel);
+        return new OkAnswer(call.execute());
+    }
+
+    /** Eine Anfrage über die Netzschicht des Systems ({@link #likeBrowser()}); {@code url} hat {@link NetRules#checkUrl} schon bestanden. */
+    private Answer viaPlatform(HttpUrl url, Map<String, String> headers, long remainingNanos, Cancellation cancellation) throws IOException {
+        if (!url.isHttps()) throw new NetBlockedException(NetBlockedException.Reason.SCHEME, url.scheme());
+        for (String h : FORBIDDEN_REQUEST_HEADERS) {
+            for (String k : headers.keySet()) if (k.equalsIgnoreCase(h)) throw new NetBlockedException(NetBlockedException.Reason.CREDENTIAL_HEADER, h);
+        }
+        dns(rules, resolver).lookup(url.host());   // nur Namen, sämtliche Adressen zulässig – unmittelbar vor der Anfrage
+        if (cancellation != null && cancellation.isCancelled()) throw new java.io.InterruptedIOException("cancelled");
+        if (!platform.usable()) throw new IOException("platform http unavailable");
+        Answer answer = platform.get(url.newBuilder().fragment(null).build().toString(), headers, Math.max(1, TimeUnit.NANOSECONDS.toMillis(remainingNanos)), cancellation);
+        long size = answer.headerBytes();
+        if (size > MAX_RESPONSE_HEADER_BYTES) {
+            answer.close();
+            throw new NetBlockedException(NetBlockedException.Reason.HEADERS_TOO_LARGE, String.valueOf(size));
+        }
+        return answer;
+    }
+
+    private static final class OkAnswer implements Answer {
+        private final Response r;
+        OkAnswer(Response r) { this.r = r; }
+        @Override public int code() { return r.code(); }
+        @Override public String header(String name) { return r.header(name); }
+        @Override public long headerBytes() { return r.headers().byteCount(); }
+        @Override public long contentLength() { return r.body().contentLength(); }
+        @Override public InputStream stream() { return r.body().byteStream(); }
+        @Override public void close() { r.close(); }
     }
 }

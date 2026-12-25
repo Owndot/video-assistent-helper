@@ -15,6 +15,7 @@ Paket `de.evp.helfer.net` – der einzige Weg des Produktivcodes zu OkHttp (CI-S
 | `NetRules` | Schema, Port, Zugangsdaten, Hostname, Adresse – für Ausgangs-URL, Weiterleitung, DNS-Antwort, Verbindungsaufbau, verbundene Gegenstelle |
 | `AddressPolicy` | nur global erreichbare Unicast-Adressen (siehe unten) |
 | `GuardedSocketFactory` | Prüfung unmittelbar vor `connect()`, Sockets mit `Proxy.NO_PROXY` |
+| `PlatformHttp`, `EngineHttp`, `Answer` | nur für `likeBrowser()` (unten): eine einzelne, vorher geprüfte HTTPS-Anfrage über `android.net.http.HttpEngine` (ab Android 14) |
 | `NetBlockedException` | jede Ablehnung mit Grund (`Reason`), nie stilles Ausweichen |
 
 ### Vier unabhängige Prüfschichten
@@ -84,13 +85,42 @@ Netzwerkanfrage je Aufruf. Keine nachgeahmten Browser-Angaben (`Sec-*`, `Origin`
 - Restrisiko: Bei HTTP/2 kann OkHttp bis zu 16 MiB je Verbindung puffern, wenn der Speicher des Geräts langsamer ist als das
   Netz. Betrifft höchstens die zwei gleichzeitigen Aufträge und nur, wenn der Server die erste Form abgewiesen hat.
 
+### Ausnahme: `SafeHttpClient.likeBrowser()` (letzter Versuch nach HTTP 403, ab Android 14)
+
+Manche Server erkennen schon am Verbindungsaufbau, dass keine Browser-Netzschicht fragt, und weisen jede andere App ab. Android
+bringt ab Version 14 selbst eine solche Netzschicht mit (`android.net.http.HttpEngine`, dieselbe Grundlage wie Chrome). Nur die
+MP4-Download-Engine nutzt sie, nur nachdem alle eigenen Formen mit 403 abgewiesen wurden (DOWNLOADS-C2.md). Es wird nichts
+nachgeahmt: keine Browser-Angaben (`Sec-*`, `Origin`), kein nachgebauter Fingerabdruck, keine Cookies, keine Anmeldung. Auf
+Android 14 gleicht die TLS-Begrüßung einem älteren Chrome (gleiche Verschlüsselungsliste), nicht dem neuesten; eine Zusage, dass ein
+bestimmter Server sie annimmt, gibt es nicht.
+
+| Schutz | eigener Client | `likeBrowser()` |
+|---|---|---|
+| Ausgangsadresse und jede Weiterleitung geprüft, höchstens 5, von Hand | ja | ja (die Engine meldet die Weiterleitung und wird abgebrochen; eine neue Anfrage stellt `SafeHttpClient`) |
+| Schema | http und https | **nur https** |
+| Ziel als IP-Adresse | nur öffentliche | **nie** |
+| Alle Adressen des Namens zulässig (eigene Auflösung) | ja, und genau diese werden benutzt | ja, unmittelbar vor der Anfrage; die Engine löst selbst noch einmal auf |
+| Prüfung vor `connect()` und der verbundenen Gegenstelle | ja | nicht möglich |
+| Proxy | umgangen | ist einer eingetragen, wird diese Form nicht benutzt |
+| Cookies, Anmeldung, Cache, Wiederholungen | keine | keine; je Anfrage eine eigene Engine ohne Speicherort, danach beendet |
+| Protokoll | HTTP/1.1 | HTTP/2 oder HTTP/1.1 über TCP; QUIC aus |
+| Kopfzeilen ≤ 32 KiB, Rumpf ≤ Grenze, Gesamtdauer, Abbruch | ja | ja |
+| Zertifikat | System-Vertrauensspeicher, Name geprüft | ebenso |
+
+**Restrisiko (N7):** Wechselt die Namensauflösung genau zwischen unserer Prüfung und der Auflösung der Engine auf eine Adresse im
+eigenen Netz (DNS-Rebinding), baut die Engine dorthin eine TCP-Verbindung zu Port 443 auf und beginnt den TLS-Aufbau. Eine Anfrage
+geht erst hinaus, wenn die Gegenstelle ein gültiges öffentliches Zertifikat für den fremden Namen vorweist; das kann ein Gerät im
+eigenen Netz nicht. Preisgegeben wird also höchstens, dass dort etwas auf Port 443 antwortet, und zwar nur nach innen: Der Status
+an den Browser nennt für diese Form nur 0 (keine Antwort). Darum ist sie auf HTTPS und auf den Fall nach einer Abweisung begrenzt.
+
 ## Tests
 
 | Test | Umfang |
 |---|---|
-| `tests/java/net/run.sh` (JVM, echte Sockets, 48 MiB Heap) | 33 Tests: Adressregeln (75 Fälle), URL-Regeln (25), jede Schicht einzeln, DNS-Rebinding, Mischantworten, IPv6-Sonderfälle, 10 Weiterleitungsfälle, TLS inkl. ALPN und Downgrade, System-Proxys/ProxySelector inkl. SOCKS-Gegenprobe, keine Wiederholungen (503/408/421/500/Abbruch), Rückfallzähler, Zugangsdaten-Header, Zeitgrenzen (stummer Server, tröpfelnde Header, tröpfelnder Rumpf), Header- und Rumpfgrenzen, kein gzip, Pool-Wiederverwendung, 256 MiB Streaming |
-| `tests/java/net/mutation.py` | 23 Mutationsproben – jede abgeschwächte Schutzmaßnahme muss die Tests scheitern lassen |
-| `tools/check-network-layer.sh --self-test` | 10 eingeschleuste Verstöße gegen die CI-Sperre |
+| `tests/java/net/run.sh` (JVM, echte Sockets, 48 MiB Heap) | 45 Tests, davon 6 für `likeBrowser()` mit nachgebildeter Netzschicht: Adressregeln (75 Fälle), URL-Regeln (25), jede Schicht einzeln, DNS-Rebinding, Mischantworten, IPv6-Sonderfälle, 10 Weiterleitungsfälle, TLS inkl. ALPN und Downgrade, System-Proxys/ProxySelector inkl. SOCKS-Gegenprobe, keine Wiederholungen (503/408/421/500/Abbruch), Rückfallzähler, Zugangsdaten-Header, Zeitgrenzen (stummer Server, tröpfelnde Header, tröpfelnder Rumpf), Header- und Rumpfgrenzen, kein gzip, Pool-Wiederverwendung, 256 MiB Streaming |
+| `tests/android_engine/run.sh` (Emulator ab API 34, eigene kleine Test-APK) | `EngineHttp` mit der echten Netzschicht von Android gegen einen HTTPS-Server: genaue Kopfzeilen, Weiterleitung nicht befolgt, keine Wiederholung oder Anmeldung, abgebrochener Rumpf, fremdes Zertifikat und fremder Name, Abbruch, Zeitgrenze, Gegendruck, nichts bleibt zurück, eingetragener Proxy |
+| `tests/java/net/mutation.py` | 43 Mutationsproben – jede abgeschwächte Schutzmaßnahme muss die Tests scheitern lassen |
+| `tools/check-network-layer.sh --self-test` | 41 eingeschleuste Verstöße gegen die CI-Sperre |
 | `SafeHttpInstrumentedTest` (Emulator API 34 und 26, geschrumpfte APK) | echte HTTP-/HTTPS-Anfragen, strenger Produktivclient gegen lokale/private Ziele (inkl. `10.0.2.2`, Metadaten-Adresse), Socket-Schicht auf dem Android-Pfad, Rebinding, Proxys, Wiederholungen, RAM, NAT64-Abfrage, Startkomponente, R8-Ausgabe |
 
 ## Verbleibende Risiken
@@ -103,6 +133,7 @@ Netzwerkanfrage je Aufruf. Keine nachgeahmten Browser-Angaben (`Sec-*`, `Origin`
 | N4 | **C2:** neue direkte MP4-Downloads nur über SafeHttpClient; der alte Code bleibt unerreichbar (siehe `DOWNLOADS-C2.md`). Ursprünglich: Der bestehende Download-Code (`Fetcher`/`Downloads`, `HttpURLConnection`, DownloadManager) ist **nicht** abgesichert | bis zur Umstellung in C2 unverändert; nicht über die neue Schicht |
 | N5 | Andere Hosts können über öffentliche Weiterleitungsdienste erreicht werden | zulässig, sofern das Ziel öffentlich ist; jede Weiterleitung wird geprüft |
 | N6 | Gerätetests nur auf x86_64-Emulatoren (API 34, 26) | arm64-Gerätetest vor einer Freigabe |
+| N7 | `likeBrowser()`: Namenswechsel zwischen Prüfung und Verbindungsaufbau der System-Netzschicht (oben) | gering; nur https, nur nach einer Abweisung, ohne gültiges Zertifikat geht keine Anfrage hinaus |
 
 ## Dependency Verification
 

@@ -21,7 +21,7 @@ fetch org/jetbrains/kotlin/kotlin-stdlib/2.2.21/kotlin-stdlib-2.2.21.jar 6558a3d
 CP="$CACHE/okhttp-jvm-5.5.1.jar:$CACHE/okio-jvm-3.18.1.jar:$CACHE/kotlin-stdlib-2.2.21.jar"
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 SRC="${APP_SRC:-$ROOT/app/src/main/java}/de/evp/helfer"   # mutation.py setzt eine veränderte Kopie
-javac -Xlint:-options -d "$WORK/c" -cp "$CP" $(ls "$SRC"/net/*.java | grep -v '/SafeHttp\.java$') "$SRC"/hls/*.java \
+javac -Xlint:-options -d "$WORK/c" -cp "$CP" $(ls "$SRC"/net/*.java | grep -vE '/(SafeHttp|EngineHttp)\.java$') "$SRC"/hls/*.java \
   "$SRC"/dl/*.java "$SRC"/ControlCommands.java \
   "$ROOT/tests/java/dl/de/evp/helfer/net/LocalTestClients.java" "$HERE"/de/evp/helfer/hls/*.java
 java -Xmx64m -cp "$WORK/c:$CP" de.evp.helfer.hls.TestHls "$FX"

@@ -109,8 +109,10 @@ public final class TestDirectDownloads {
         final AtomicInteger aborted = new AtomicInteger();
         volatile boolean closed;
 
-        Server(Handler handler) throws IOException {
-            this.ss = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+        Server(Handler handler) throws IOException { this(handler, new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))); }
+
+        Server(Handler handler, ServerSocket socket) throws IOException {
+            this.ss = socket;
             this.handler = handler;
             Thread t = new Thread(this::loop, "test-http");
             t.setDaemon(true);
@@ -118,7 +120,7 @@ public final class TestDirectDownloads {
         }
 
         int port() { return ss.getLocalPort(); }
-        String url(String path) { return "http://dl.example:" + port() + path; }
+        String url(String path) { return (ss instanceof javax.net.ssl.SSLServerSocket ? "https" : "http") + "://dl.example:" + port() + path; }
 
         void loop() {
             while (!closed) {
@@ -362,6 +364,7 @@ public final class TestDirectDownloads {
         check("403: each further form at most once, only what differs; every rule of the server that a form meets is found", TestDirectDownloads::forms);
         check("403: refused in every form, overload, partial range, page instead of file: failed http_403, nothing stored", TestDirectDownloads::formsRefused);
         check("403: security check, cancel and process end between the forms", TestDirectDownloads::formsLimits);
+        check("403: last resort is the system's own network layer: HTTPS only, once with and once without origin, resumes in it", TestDirectDownloads::formsSystem);
         check("P4c: offline after interruption: no request while offline, resumes when back, exact content", TestDirectDownloads::offlineThenResume);
         check("P4c: 503 on a resume request: retried, then resumed exactly", TestDirectDownloads::resume503);
         check("P4c: cancel while waiting for the network: cancelled at once, never resumed", TestDirectDownloads::cancelWhileOffline);
@@ -988,8 +991,12 @@ public final class TestDirectDownloads {
 
     /** Ein Download mit Seitenkontext; liefert {Ende, Antwortcodes je Form}. */
     static String[] runForms(Server srv, DirStore store, String path, RequestContext ctx) throws Exception {
+        return runForms(LocalTestClients.loopback(srv.port()), srv, store, path, ctx);
+    }
+
+    static String[] runForms(SafeHttpClient http, Server srv, DirStore store, String path, RequestContext ctx) throws Exception {
         Events ev = new Events();
-        DirectDownloads d = engine(LocalTestClients.loopback(srv.port()), store, ev);
+        DirectDownloads d = engine(http, store, ev);
         String id = newId();
         d.start(id, srv.url(path), "Clip", ctx);
         String r = ev.await(id, 60_000), tries = field(d.status(id), "tries");
@@ -1093,6 +1100,76 @@ public final class TestDirectDownloads {
                 expect(store.created.get() == 0, path + ": nothing created");
                 store.expectEmpty();
             }
+        }
+    }
+
+    /** Netzschicht des Systems (Android 14 und neuer) als letzte Form: nur bei HTTPS und nur, wenn alles davor abgewiesen wurde. */
+    static void formsSystem() throws Exception {
+        File p12 = new File(root.getParentFile(), "server.p12");
+        long total = 1 << 20, cut = 300_000;
+        java.util.function.Predicate<Req> system = r -> "system".equals(r.header("x-netz"));
+        RequestContext ctx = RequestContext.of("https://page.example/", PAGE_CTX.userAgent);
+        // Regel des Servers, Antworten je Form, Anfragen bis zur Datei
+        Object[][] cases = {{"system", "403,403,403,403,206", 5}, {"system-noref", "403,403,403,403,403,206", 6}, {"player", "403,206", 2}};
+        for (Object[] k : cases) {
+            String rule = (String) k[0];
+            int n = (Integer) k[2];
+            AtomicInteger bodies = new AtomicInteger();
+            try (Server srv = new Server((r, out, i) -> {
+                boolean ok = rule.equals("player") ? r.header("range") != null : system.test(r) && (rule.equals("system") || r.header("referer") == null);
+                if (!ok) { deny(out); return; }
+                serveFile(r, out, total, "\"v\"", bodies.getAndIncrement() == 0 ? cut : -1);
+            }, LocalTestClients.tlsSocket(p12))) {
+                DirStore store = new DirStore("forms-" + rule);
+                String[] r = runForms(LocalTestClients.system(srv.port(), p12, () -> true), srv, store, "/v.mp4?sig=TOKEN", ctx);
+                expect(r[0].equals("done") && r[1].equals(k[1]), rule + ": " + r[0] + " " + r[1]);
+                expect(srv.requests.get() == n + 1, rule + ": requests " + srv.requests.get());
+                expect(java.util.Arrays.equals(fileSha(store.only()), expectedSha(total)), rule + ": sha-256");
+                Req again = srv.seen.get(n);
+                expect(("bytes=" + cut + "-" + (total - 1)).equals(again.header("range")) && "\"v\"".equals(again.header("if-range")), rule + ": resume range");
+                expect(system.test(again) == !rule.equals("player"), rule + ": resume in another layer");
+                for (int i = 0; i < n + 1; i++) {
+                    Req q = srv.seen.get(i);
+                    expect(system.test(q) == (i >= 4), rule + ": layer of request " + i);
+                    for (String h : new String[] {"cookie", "authorization", "origin", "sec-fetch-mode"}) expect(q.header(h) == null, rule + ": " + h);
+                }
+            }
+        }
+        // Überall abgewiesen: sechs Anfragen, dann Schluss. Proxy eingetragen: wie ohne diese Schicht
+        for (boolean usable : new boolean[] {true, false}) {
+            try (Server srv = new Server((r, out, i) -> deny(out), LocalTestClients.tlsSocket(p12))) {
+                DirStore store = new DirStore("forms-system-no-" + usable);
+                String[] r = runForms(LocalTestClients.system(srv.port(), p12, () -> usable), srv, store, "/v.mp4", ctx);
+                expect(r[0].equals("failed:http_403") && r[1].equals(usable ? "403,403,403,403,403,403" : "403,403,403,403") && srv.requests.get() == (usable ? 6 : 4), "refused: " + r[0] + " " + r[1]);
+                store.expectEmpty();
+            }
+        }
+        // Unverschlüsselte Adresse: diese Schicht wird gar nicht erst gefragt, der Grund bleibt „abgewiesen“
+        try (Server srv = new Server((r, out, i) -> deny(out))) {
+            DirStore store = new DirStore("forms-system-http");
+            String[] r = runForms(LocalTestClients.system(srv.port(), p12, () -> true), srv, store, "/v.mp4", PAGE_CTX);
+            expect(r[0].equals("failed:http_403") && r[1].equals("403,403,403,403") && srv.requests.get() == 4, "plain http: " + r[0] + " " + r[1]);
+            store.expectEmpty();
+        }
+        // Weiterleitung ins eigene Netz auch hier: Ende des Auftrags
+        try (Server srv = new Server((r, out, i) -> { if (system.test(r)) head(out, "302 Found", "Location: https://192.168.1.1/v.mp4", "Content-Length: 0"); else deny(out); }, LocalTestClients.tlsSocket(p12))) {
+            DirStore store = new DirStore("forms-system-blocked");
+            String[] r = runForms(LocalTestClients.system(srv.port(), p12, () -> true), srv, store, "/v.mp4", ctx);
+            expect(r[0].startsWith("failed:blocked_") && srv.requests.get() == 5, "blocked: " + r[0] + " " + srv.requests.get());
+            store.expectEmpty();
+        }
+        // Abbruch, während diese Schicht auf Antwort wartet
+        try (Server srv = new Server((r, out, i) -> { if (system.test(r)) Thread.sleep(60_000); else deny(out); }, LocalTestClients.tlsSocket(p12))) {
+            DirStore store = new DirStore("forms-system-cancel");
+            Events ev = new Events();
+            DirectDownloads d = engine(LocalTestClients.system(srv.port(), p12, () -> true), store, ev);
+            String id = newId();
+            d.start(id, srv.url("/v.mp4"), "Clip", ctx);
+            long until = System.currentTimeMillis() + 10_000;
+            while (srv.requests.get() < 5 && System.currentTimeMillis() < until) Thread.sleep(10);
+            d.cancel(id);
+            expect(ev.await(id, 5_000).equals("cancelled") && srv.requests.get() == 5, "cancelled: " + ev.finished.get(id) + " " + srv.requests.get());
+            store.expectEmpty();
         }
     }
 

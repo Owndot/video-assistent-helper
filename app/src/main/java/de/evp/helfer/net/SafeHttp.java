@@ -31,7 +31,7 @@ public final class SafeHttp {
         if (shared == null) {
             Context app = context.getApplicationContext();
             OkHttp.INSTANCE.initialize(app);
-            shared = SafeHttpClient.strict(() -> networkNat64(app));
+            shared = SafeHttpClient.strict(() -> networkNat64(app), Build.VERSION.SDK_INT >= 34 ? new EngineHttp(app) : null);
         }
         return shared;
     }
