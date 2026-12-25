@@ -488,6 +488,7 @@ public final class TestSafeHttp {
                 expect(plain.accepts.get() == 0, "plain server contacted");
             }
         });
+        player(server.getSocketFactory(), testTls);
         check("HTTPS: certificate not trusted by the system trust store is refused (strict client)", () -> {
             SSLServerSocket ss = (SSLServerSocket) server.getServerSocketFactory().createServerSocket(0, 50, LOOP);
             try (Server tlsSrv = new Server(ss)) {
@@ -497,6 +498,104 @@ public final class TestSafeHttp {
                 catch (javax.net.ssl.SSLException expected) { }
                 expect(tlsSrv.count("/ok") == 0, "request sent over untrusted TLS");
             }
+        });
+    }
+
+    static final java.util.concurrent.atomic.AtomicBoolean REFUSE = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** HTTP/2-Testserver; {@code hold}: Antworten auf /slow liefern den Rumpf nur langsam (Verbindung bleibt belegt). */
+    static mockwebserver3.MockWebServer h2(javax.net.ssl.SSLSocketFactory tls) throws IOException {
+        for (String n : new String[] {"okhttp3.OkHttpClient", "mockwebserver3.MockWebServer"}) java.util.logging.Logger.getLogger(n).setLevel(java.util.logging.Level.OFF);
+        mockwebserver3.MockWebServer w = new mockwebserver3.MockWebServer();
+        w.useHttps(tls);
+        w.setDispatcher(new mockwebserver3.Dispatcher() {
+            /** Vor dem Lesen der Anfrage: abgelehnter Strom (REFUSED_STREAM) – OkHttp würde ihn sonst still erneut senden. */
+            @Override public mockwebserver3.MockResponse peek() {
+                mockwebserver3.MockResponse.Builder b = new mockwebserver3.MockResponse.Builder();
+                return REFUSE.get() ? b.onRequestStart(new mockwebserver3.SocketEffect.CloseStream(7)).build() : b.build();
+            }
+            @Override public mockwebserver3.MockResponse dispatch(mockwebserver3.RecordedRequest r) {
+                mockwebserver3.MockResponse.Builder b = new mockwebserver3.MockResponse.Builder();
+                String at = r.getTarget();
+                if (at.equals("/slow")) return b.body("x".repeat(64 << 10)).throttleBody(1024, 100, TimeUnit.MILLISECONDS).build();
+                if (at.equals("/503")) return b.code(503).addHeader("Retry-After: 0").build();
+                if (at.equals("/421")) return b.code(421).build();
+                if (at.equals("/hdr")) return b.addHeader("X-Big", "y".repeat(40 << 10)).body("z").build();
+                if (at.equals("/private")) return b.code(302).addHeader("Location: https://10.0.0.1/").build();
+                if (at.equals("/down")) return b.code(302).addHeader("Location: http://a.example/").build();
+                return b.body("h2").build();
+            }
+        });
+        w.start(LOOP, 0);
+        return w;
+    }
+
+    /** Anfrageform nach einer Abweisung ({@link SafeHttpClient#likePlayer()}): HTTP/2, sonst alle Regeln unverändert. */
+    static void player(javax.net.ssl.SSLSocketFactory tls, SafeHttpClient.TestTls testTls) {
+        check("likePlayer: HTTP/2 with player headers, never credentials or browser-only headers; the normal client stays on HTTP/1.1", () -> {
+            try (mockwebserver3.MockWebServer w = h2(tls)) {
+                SafeHttpClient c = new SafeHttpClient(NetRules.forLocalTests(null, LOOP, w.getPort()), new FakeDns().answer("a.example", LOOP), testTls);
+                String url = "https://a.example:" + w.getPort() + "/v";
+                expect(body(c.get(url, 10, T)).equals("h2"), "normal client");
+                mockwebserver3.RecordedRequest plain = w.takeRequest(1, TimeUnit.SECONDS);
+                expect(plain.getVersion().equals("HTTP/1.1"), "normal client " + plain.getVersion());
+                expect(plain.getHeaders().get("Accept") == null && plain.getHeaders().get("Accept-Language") == null, "normal headers " + plain.getHeaders());
+                RequestContext ctx = RequestContext.of("https://page.example/", "Mozilla/5.0 (Linux; Android 10; K) Chrome/143.0.0.0");
+                expect(body(c.likePlayer().get(url, 0, -1, null, 10, T, null, ctx)).equals("h2"), "player");
+                mockwebserver3.RecordedRequest r = w.takeRequest(1, TimeUnit.SECONDS);
+                expect(r.getVersion().equals("HTTP/2"), "player " + r.getVersion());
+                for (String h : r.getHeaders().names()) {
+                    expect(Arrays.asList(":method", ":path", ":scheme", ":authority", "user-agent", "accept-encoding", "accept", "accept-language", "referer", "range").contains(h.toLowerCase(Locale.ROOT)), "header " + h);
+                }
+                expect("*/*".equals(r.getHeaders().get("Accept")) && "bytes=0-".equals(r.getHeaders().get("Range")) && "https://page.example/".equals(r.getHeaders().get("Referer")), "player headers " + r.getHeaders());
+            }
+        });
+        check("likePlayer: no coalescing across host names (same address, same certificate)", () -> {
+            try (mockwebserver3.MockWebServer w = h2(tls)) {
+                SafeHttpClient p = new SafeHttpClient(NetRules.forLocalTests(null, LOOP, w.getPort()), new FakeDns().answer("a.example", LOOP).answer("b.example", LOOP), testTls).likePlayer();
+                try (SafeResponse slow = p.get("https://a.example:" + w.getPort() + "/slow", 1 << 20, T)) {
+                    expect(slow.body().read() == 'x', "first connection busy");
+                    int a = w.takeRequest(1, TimeUnit.SECONDS).getConnectionIndex();
+                    expect(body(p.get("https://a.example:" + w.getPort() + "/v", 10, T)).equals("h2"), "same host");
+                    expect(w.takeRequest(1, TimeUnit.SECONDS).getConnectionIndex() == a, "control: the busy connection is shared for the same host");
+                    expect(body(p.get("https://b.example:" + w.getPort() + "/v", 10, T)).equals("h2"), "other host");
+                    expect(w.takeRequest(1, TimeUnit.SECONDS).getConnectionIndex() != a, "other host used the foreign connection");
+                }
+            }
+        });
+        check("likePlayer: address, DNS, peer, redirect, repeat, header and body rules unchanged", () -> {
+            try (mockwebserver3.MockWebServer w = h2(tls); Server plain = Server.plain()) {
+                plain.route("/v", (path, h, o, s) -> text(o, 200, "no"));
+                String base = "https://a.example:" + w.getPort();
+                SafeHttpClient p = new SafeHttpClient(NetRules.forLocalTests(null, LOOP, w.getPort()), new FakeDns().answer("a.example", LOOP).answer("bad.example", ip("10.0.0.7")), testTls).likePlayer();
+                expect(blocked(() -> p.get("https://bad.example:" + w.getPort() + "/v", 10, T).close()) != null, "DNS answer");
+                expect(blocked(() -> p.get("https://a.example:" + plain.port() + "/v", 10, T).close()) == NetBlockedException.Reason.PORT, "port");
+                expect(blocked(() -> p.get(base + "/private", 10, T).close()) == NetBlockedException.Reason.ADDRESS, "private redirect");
+                expect(blocked(() -> p.get(base + "/down", 10, T).close()) == NetBlockedException.Reason.DOWNGRADE, "downgrade");
+                expect(blocked(() -> p.get(base + "/hdr", 10, T).close()) == NetBlockedException.Reason.HEADERS_TOO_LARGE, "header size");
+                expect(blocked(() -> body(p.get(base + "/v", 1, T))) == NetBlockedException.Reason.BODY_TOO_LARGE, "body size");
+                for (String path : new String[] {"/503", "/421", "/refuse"}) {
+                    REFUSE.set(path.equals("/refuse"));
+                    int before = w.getRequestCount();
+                    try (SafeResponse r = p.get(base + path, 10, T)) { expect(path.endsWith(String.valueOf(r.code())), path + " " + r.code()); }
+                    catch (NetBlockedException e) { throw e; }
+                    catch (IOException refused) { expect(path.equals("/refuse"), path + " " + refused); }
+                    expect(w.getRequestCount() == before + 1, path + " repeated: " + (w.getRequestCount() - before));
+                }
+                REFUSE.set(false);
+                SafeHttpClient strict = SafeHttpClient.strict(Collections::emptyList).likePlayer();
+                expect(blocked(() -> strict.get("https://127.0.0.1/v", 10, T).close()) == NetBlockedException.Reason.ADDRESS, "strict loopback");
+                expect(plain.accepts.get() == 0, "plain server contacted");
+                SafeHttpClient noTrust = new SafeHttpClient(NetRules.forLocalTests(null, LOOP, w.getPort()), new FakeDns().answer("a.example", LOOP).answer("c.example", LOOP), testTls).likePlayer();
+                try { noTrust.get("https://c.example:" + w.getPort() + "/v", 10, T).close(); throw new AssertionError("wrong host name accepted"); }
+                catch (javax.net.ssl.SSLPeerUnverifiedException expected) { }
+            }
+        });
+        check("likePlayer: language header only in the plain form", () -> {
+            expect("de-DE,de;q=0.9".equals(SafeHttpClient.acceptLanguage(Locale.GERMANY)), "de-DE");
+            expect("en".equals(SafeHttpClient.acceptLanguage(Locale.ENGLISH)), "en");
+            expect(SafeHttpClient.acceptLanguage(Locale.ROOT) == null && SafeHttpClient.acceptLanguage(null) == null, "none");
+            expect("zh-TW,zh;q=0.9".equals(SafeHttpClient.acceptLanguage(Locale.forLanguageTag("zh-Hant-TW-u-ca-roc"))), "extensions dropped");
         });
     }
 

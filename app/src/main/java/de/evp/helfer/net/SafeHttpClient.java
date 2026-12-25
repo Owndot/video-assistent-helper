@@ -44,7 +44,8 @@ import okhttp3.Response;
  * kein Wechsel von HTTPS auf HTTP; höchstens {@link #MAX_REDIRECTS}), keine Cookies, keine Authenticator, keine
  * Zugangsdaten-Header, keine automatischen Wiederholungen (eine zweite Netzwerkanfrage innerhalb eines Aufrufs wird
  * abgelehnt), nur HTTP/1.1 (keine HTTP/2-Verbindungsbündelung über Hostnamen hinweg, Gegendruck über TCP statt eines
- * 16-MiB-Empfangsfensters), begrenzte Zeiten, Header- und Rumpfgrößen, kein transparentes gzip.
+ * 16-MiB-Empfangsfensters), begrenzte Zeiten, Header- und Rumpfgrößen, kein transparentes gzip. Einzige Ausnahme beim
+ * Protokoll ist {@link #likePlayer()} (HTTP/2 ohne Bündelung, alle Prüfschichten unverändert).
  *
  * Der OkHttp-Client ist nicht zugänglich: keine Methode gibt ihn, seinen Builder oder seine Interceptoren heraus.
  */
@@ -82,6 +83,7 @@ public final class SafeHttpClient {
 
     private final NetRules rules;
     private final OkHttpClient client;
+    private final boolean player;   // Anfrageform eines Videoplayers (#likePlayer)
 
     SafeHttpClient(NetRules rules, Resolver resolver, TestTls testTls) {
         this.rules = rules;
@@ -107,9 +109,10 @@ public final class SafeHttpClient {
             if (testTls.hostnameVerifier != null) b.hostnameVerifier(testTls.hostnameVerifier);
         }
         this.client = b.build();
+        this.player = false;
     }
 
-    private SafeHttpClient(NetRules rules, OkHttpClient client) { this.rules = rules; this.client = client; }
+    private SafeHttpClient(NetRules rules, OkHttpClient client, boolean player) { this.rules = rules; this.client = client; this.player = player; }
 
     /**
      * Derselbe gehärtete Client ohne Wiederverwendung von Verbindungen (eigener Pool, der nichts aufbewahrt: jede
@@ -120,7 +123,38 @@ public final class SafeHttpClient {
      * Interceptoren und Ereignisse bleiben unverändert.
      */
     public SafeHttpClient withoutConnectionReuse() {
-        return new SafeHttpClient(rules, client.newBuilder().connectionPool(new ConnectionPool(0, 1, TimeUnit.SECONDS)).build());
+        return new SafeHttpClient(rules, client.newBuilder().connectionPool(new ConnectionPool(0, 1, TimeUnit.SECONDS)).build(), player);
+    }
+
+    /**
+     * Derselbe gehärtete Client in der Anfrageform eines gewöhnlichen Videoplayers: HTTP/2 wird angeboten (sonst HTTP/1.1),
+     * dazu {@code Accept: *}{@code /*} und die Gerätesprache als {@code Accept-Language}. Nur für den begrenzten zweiten Versuch nach
+     * einer Abweisung ({@code DirectDownloads}): manche Server geben eine öffentliche Datei nur so heraus. Nicht enthalten:
+     * Cookies, Anmeldung oder Angaben, die nur ein Browser machen kann ({@code Sec-*}, {@code Origin}).
+     * <ul>
+     *   <li>URL-, DNS-, Socket- und Gegenstellenprüfung, Weiterleitungen, Zeit- und Größengrenzen: unverändert.</li>
+     *   <li>Keine Bündelung über Hostnamen: OkHttp bündelt nur mit seiner eigenen Namensprüfung; hier ist sie umhüllt
+     *       (gleiches Ergebnis, anderes Objekt). Zusätzlich lehnt {@link #networkGuard} jede HTTP/2-Verbindung ab, die für
+     *       einen anderen Host aufgebaut wurde.</li>
+     *   <li>Eigener Pool ohne ruhende Verbindungen; eine zweite Netzwerkanfrage innerhalb eines Aufrufs bleibt abgelehnt.</li>
+     * </ul>
+     */
+    public SafeHttpClient likePlayer() {
+        final HostnameVerifier names = client.hostnameVerifier();
+        OkHttpClient.Builder b = client.newBuilder()
+            .protocols(Arrays.asList(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .hostnameVerifier((host, session) -> names.verify(host, session))
+            .connectionPool(new ConnectionPool(0, 1, TimeUnit.SECONDS));
+        b.networkInterceptors().clear();
+        b.addNetworkInterceptor(networkGuard(rules, true));
+        return new SafeHttpClient(rules, b.build(), true);
+    }
+
+    /** Sprache des Geräts in der üblichen Form ({@code de-DE,de;q=0.9}); nichts bei ungewöhnlichen Werten. */
+    static String acceptLanguage(java.util.Locale l) {
+        String lang = l == null ? "" : l.getLanguage(), country = l == null ? "" : l.getCountry();
+        if (!lang.matches("[a-z]{2,3}")) return null;
+        return country.matches("[A-Z]{2}") ? lang + "-" + country + "," + lang + ";q=0.9" : lang;
     }
 
     /**
@@ -156,7 +190,9 @@ public final class SafeHttpClient {
         };
     }
 
-    static Interceptor networkGuard(NetRules rules) {
+    static Interceptor networkGuard(NetRules rules) { return networkGuard(rules, false); }
+
+    static Interceptor networkGuard(NetRules rules, boolean http2) {
         return chain -> {
             Request request = chain.request();
             Attempts attempts = request.tag(Attempts.class);
@@ -170,7 +206,13 @@ public final class SafeHttpClient {
             Socket s = c == null ? null : c.socket();
             if (s == null) throw new NetBlockedException.Intercepted(NetBlockedException.Reason.PEER, "no connection");
             rules.checkEndpoint(s.getInetAddress(), s.getPort(), true);
-            if (c.protocol() != Protocol.HTTP_1_1) throw new NetBlockedException.Intercepted(NetBlockedException.Reason.PEER, "protocol " + c.protocol());
+            if (c.protocol() != Protocol.HTTP_1_1 && !(http2 && c.protocol() == Protocol.HTTP_2)) {
+                throw new NetBlockedException.Intercepted(NetBlockedException.Reason.PEER, "protocol " + c.protocol());
+            }
+            // nie über eine Verbindung, die für einen anderen Host aufgebaut wurde (HTTP/2-Bündelung)
+            if (!c.route().address().url().host().equals(request.url().host())) {
+                throw new NetBlockedException.Intercepted(NetBlockedException.Reason.PEER, "foreign connection");
+            }
             Response response = chain.proceed(request);
             if (response.headers().byteCount() > MAX_RESPONSE_HEADER_BYTES) {
                 response.close();
@@ -261,6 +303,11 @@ public final class SafeHttpClient {
                 .header("User-Agent", ctx.userAgent != null ? ctx.userAgent : USER_AGENT)
                 .header("Accept-Encoding", "identity")
                 .tag(Attempts.class, new Attempts());
+            if (player) {
+                rb.header("Accept", "*/*");
+                String language = acceptLanguage(java.util.Locale.getDefault());
+                if (language != null) rb.header("Accept-Language", language);
+            }
             String referer = current.host().equals(firstHost) ? ctx.refererFor(current.isHttps()) : null;
             if (referer != null) rb.header("Referer", referer);
             if (rangeStart >= 0) rb.header("Range", "bytes=" + rangeStart + "-" + (rangeEnd >= 0 ? String.valueOf(rangeEnd) : ""));

@@ -358,7 +358,10 @@ public final class TestDirectDownloads {
         check("range errors: 200 to range, wrong start/end/total, length, changed etag", TestDirectDownloads::rangeErrors);
         check("at most MAX_RESUMES (" + DirectDownloads.MAX_RESUMES + ") automatic resumes, then failed", TestDirectDownloads::maxResumes);
         check("P4c: 503 then 200 on the first request: retried with pause, one file", TestDirectDownloads::retryInitial503);
-        check("P4c: 401/403/404/410 never retried (exactly one request)", TestDirectDownloads::noRetryFinal);
+        check("P4c: 401/404/410 never retried (exactly one request)", TestDirectDownloads::noRetryFinal);
+        check("403: each further form at most once, only what differs; every rule of the server that a form meets is found", TestDirectDownloads::forms);
+        check("403: refused in every form, overload, partial range, page instead of file: failed http_403, nothing stored", TestDirectDownloads::formsRefused);
+        check("403: security check, cancel and process end between the forms", TestDirectDownloads::formsLimits);
         check("P4c: offline after interruption: no request while offline, resumes when back, exact content", TestDirectDownloads::offlineThenResume);
         check("P4c: 503 on a resume request: retried, then resumed exactly", TestDirectDownloads::resume503);
         check("P4c: cancel while waiting for the network: cancelled at once, never resumed", TestDirectDownloads::cancelWhileOffline);
@@ -965,7 +968,7 @@ public final class TestDirectDownloads {
     }
 
     static void noRetryFinal() throws Exception {
-        for (String code : new String[] {"401 Unauthorized", "403 Forbidden", "404 Not Found", "410 Gone"}) {
+        for (String code : new String[] {"401 Unauthorized", "404 Not Found", "410 Gone"}) {
             try (Server srv = new Server((r, out, i) -> head(out, code, "Content-Length: 0"))) {
                 DirStore store = new DirStore("final-" + code.substring(0, 3));
                 String r = run(srv, store, "/v.mp4");
@@ -973,6 +976,182 @@ public final class TestDirectDownloads {
                 expect(srv.requests.get() == 1, code + ": requests " + srv.requests.get());
                 store.expectEmpty();
             }
+        }
+    }
+
+    static final RequestContext PAGE_CTX = RequestContext.of("http://page.example/", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/143.0.0.0 Mobile Safari/537.36");
+
+    static String field(String json, String name) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"" + name + "\":\"([^\"]*)\"").matcher(json);
+        return m.find() ? m.group(1) : "";
+    }
+
+    /** Ein Download mit Seitenkontext; liefert {Ende, Antwortcodes je Form}. */
+    static String[] runForms(Server srv, DirStore store, String path, RequestContext ctx) throws Exception {
+        Events ev = new Events();
+        DirectDownloads d = engine(LocalTestClients.loopback(srv.port()), store, ev);
+        String id = newId();
+        d.start(id, srv.url(path), "Clip", ctx);
+        String r = ev.await(id, 60_000), tries = field(d.status(id), "tries");
+        d.stopAll();
+        return new String[] {r, tries};
+    }
+
+    static void deny(OutputStream out) throws IOException { head(out, "403 Forbidden", "Content-Length: 0"); }
+
+    /** Weist die Anfrage der erste Regel ab, die der Server anlegt? Nur diese Kopfzeilen unterscheiden die Formen. */
+    static boolean admits(String rule, Req r) {
+        String ua = String.valueOf(r.header("user-agent"));
+        switch (rule) {
+            case "range": return r.header("range") != null;
+            case "accept": return "*/*".equals(r.header("accept")) && r.header("accept-language") != null;
+            case "referer": return r.header("referer") == null && r.header("range") != null;
+            case "agent": return !ua.startsWith("Mozilla/");
+            default: return false;
+        }
+    }
+
+    static void forms() throws Exception {
+        long total = 1 << 20, cut = 300_000;
+        Object[][] cases = {
+            // Regel des Servers, Antwortcodes je Form, Anfragen bis zur Datei
+            {"range", "403,206", 2}, {"accept", "403,206", 2}, {"referer", "403,403,206", 3}, {"agent", "403,403,403,200", 4},
+        };
+        for (Object[] k : cases) {
+            String rule = (String) k[0];
+            int n = (Integer) k[2];
+            AtomicInteger bodies = new AtomicInteger();
+            try (Server srv = new Server((r, out, i) -> {
+                if (!admits(rule, r)) { deny(out); return; }
+                serveFile(r, out, total, "\"v\"", bodies.getAndIncrement() == 0 ? cut : -1);   // einmal unterbrochen
+            })) {
+                DirStore store = new DirStore("forms-" + rule);
+                String[] r = runForms(srv, store, "/v.mp4?sig=TOKEN", PAGE_CTX);
+                expect(r[0].equals("done") && r[1].equals(k[1]), rule + ": " + r[0] + " " + r[1]);
+                expect(srv.requests.get() == n + 1, rule + ": requests " + srv.requests.get());
+                expect(java.util.Arrays.equals(fileSha(store.only()), expectedSha(total)), rule + ": sha-256");
+                // Fortsetzen in genau der Form, die der Server angenommen hat
+                Req ok = srv.seen.get(n - 1), again = srv.seen.get(n);
+                expect(("bytes=" + cut + "-" + (total - 1)).equals(again.header("range")) && "\"v\"".equals(again.header("if-range")), rule + ": resume range " + again.header("range"));
+                for (String h : new String[] {"user-agent", "referer", "accept", "accept-language"}) {
+                    expect(java.util.Objects.equals(ok.header(h), again.header(h)), rule + ": resume differs in " + h);
+                }
+                // Erste Anfrage unverändert; nie Cookies, Anmeldung oder nachgeahmte Browser-Angaben; jede Anfrage anders
+                Req first = srv.seen.get(0);
+                expect(first.header("range") == null && first.header("accept") == null && PAGE_CTX.referer.equals(first.header("referer")), rule + ": first request changed");
+                java.util.Set<String> shapes = new java.util.HashSet<>();
+                for (Req q : srv.seen) {
+                    for (String h : q.headers.keySet()) {
+                        expect(Arrays.asList("host", "connection", "user-agent", "accept-encoding", "referer", "range", "if-range", "accept", "accept-language").contains(h), rule + ": header " + h);
+                    }
+                    expect(shapes.add(q.headers.toString()), rule + ": same request twice");
+                }
+            }
+        }
+        // Ohne Kontext gibt es weder Referer noch Browser-Kennung wegzulassen: nur die eine Form, die sich unterscheidet
+        try (Server srv = new Server((r, out, i) -> deny(out))) {
+            DirStore store = new DirStore("forms-plain");
+            String[] r = runForms(srv, store, "/v.mp4", RequestContext.NONE);
+            expect(r[0].equals("failed:http_403") && r[1].equals("403,403") && srv.requests.get() == 2, "without context: " + r[0] + " " + r[1]);
+            store.expectEmpty();
+        }
+        // HTTPS-Seite, HTTP-Ziel: die Herkunft ging nie mit, also auch keine Form „ohne Herkunft“
+        try (Server srv = new Server((r, out, i) -> deny(out))) {
+            String[] r = runForms(srv, new DirStore("forms-https"), "/v.mp4", RequestContext.of("https://page.example/", PAGE_CTX.userAgent));
+            expect(r[1].equals("403,403,403") && srv.requests.get() == 3 && srv.seen.stream().allMatch(q -> q.header("referer") == null), "https page, http target: " + r[1]);
+        }
+        // Angenommen im ersten Versuch: kein Feld, keine weitere Anfrage
+        try (Server srv = new Server((r, out, i) -> serveFile(r, out, 4096, null, -1))) {
+            String[] r = runForms(srv, new DirStore("forms-none"), "/v.mp4", PAGE_CTX);
+            expect(r[0].equals("done") && r[1].isEmpty() && srv.requests.get() == 1, "accepted at once: " + r[1]);
+        }
+    }
+
+    static void formsRefused() throws Exception {
+        Object[][] cases = {
+            {"/always", "403,403,403,403", 4}, {"/busy", "403,429", 2}, {"/part", "403,206,206,403", 4}, {"/page", "403,200,200,403", 4},
+            {"/gone", "403,404,404,403", 4}, {"/drop", "403,0,0,403", 4}, {"/multi", "403,206,206,403", 4},
+        };
+        for (Object[] k : cases) {
+            String path = (String) k[0];
+            try (Server srv = new Server((r, out, i) -> {
+                if (r.header("range") == null) { deny(out); return; }
+                switch (path) {
+                    case "/busy": head(out, "429 Too Many Requests", "Content-Length: 0", "Retry-After: 0"); return;
+                    case "/part": head(out, "206 Partial Content", "Content-Type: video/mp4", "Content-Length: 100", "Content-Range: bytes 0-99/4096"); content(out, 0, 100); return;
+                    case "/multi": head(out, "206 Partial Content", "Content-Type: multipart/byteranges; boundary=x", "Content-Length: 100", "Content-Range: bytes 0-99/100"); content(out, 0, 100); return;
+                    case "/page": head(out, "200 OK", "Content-Type: text/html", "Content-Length: 100"); content(out, 0, 100); return;
+                    case "/gone": head(out, "404 Not Found", "Content-Length: 0"); return;
+                    case "/drop": throw new IOException("drop");
+                    default: deny(out);
+                }
+            })) {
+                DirStore store = new DirStore("refused-" + path.substring(1));
+                String[] r = runForms(srv, store, path, PAGE_CTX);
+                expect(r[0].equals("failed:http_403") && r[1].equals(k[1]), path + ": " + r[0] + " " + r[1]);
+                expect(srv.requests.get() == (Integer) k[2], path + ": requests " + srv.requests.get());
+                expect(store.created.get() == 0, path + ": nothing created");
+                store.expectEmpty();
+            }
+        }
+    }
+
+    static void formsLimits() throws Exception {
+        // Weiterleitung auf ein gesperrtes Ziel in einer weiteren Form: Ende, keine weitere Form
+        try (Server srv = new Server((r, out, i) -> {
+            if (r.header("range") == null) deny(out);
+            else head(out, "302 Found", "Location: http://192.168.1.1/v.mp4", "Content-Length: 0");
+        })) {
+            DirStore store = new DirStore("forms-blocked");
+            String[] r = runForms(srv, store, "/v.mp4", PAGE_CTX);
+            expect(r[0].startsWith("failed:blocked_") && srv.requests.get() == 2, "blocked: " + r[0] + " " + srv.requests.get());
+            store.expectEmpty();
+        }
+        // Abbruch, während eine weitere Form auf Antwort wartet: sofort Ende, keine weitere Anfrage
+        try (Server srv = new Server((r, out, i) -> { if (r.header("range") == null) deny(out); else Thread.sleep(60_000); })) {
+            DirStore store = new DirStore("forms-cancel");
+            Events ev = new Events();
+            DirectDownloads d = engine(LocalTestClients.loopback(srv.port()), store, ev);
+            String id = newId();
+            d.start(id, srv.url("/v.mp4"), "Clip", PAGE_CTX);
+            long until = System.currentTimeMillis() + 5_000;
+            while (srv.requests.get() < 2 && System.currentTimeMillis() < until) Thread.sleep(10);
+            d.cancel(id);
+            expect(ev.await(id, 5_000).equals("cancelled"), "cancelled: " + ev.finished.get(id));
+            Thread.sleep(300);
+            expect(srv.requests.get() == 2, "no form after cancel: " + srv.requests.get());
+            store.expectEmpty();
+        }
+        // Prozessende mitten in der Datei: Neustart aus dem Tresor beginnt gleich mit der angenommenen Kennung
+        long total = 65536;
+        java.util.concurrent.atomic.AtomicBoolean stall = new java.util.concurrent.atomic.AtomicBoolean(true);
+        try (Server srv = new Server((r, out, i) -> {
+            if (!admits("agent", r)) { deny(out); return; }
+            if (stall.get()) { head(out, "200 OK", "Content-Type: video/mp4", "Content-Length: " + total, "ETag: \"s\""); content(out, 0, 8); out.flush(); Thread.sleep(60_000); }
+            else serveFile(r, out, total, "\"s\"", -1);
+        })) {
+            SoftSealer key = new SoftSealer();
+            java.util.concurrent.atomic.AtomicLong now = new java.util.concurrent.atomic.AtomicLong(1_000_000);
+            File vdir = new File(root, "vault-forms");
+            DirStore store = new DirStore("vault-forms-store");
+            DirectDownloads d1 = engine(LocalTestClients.loopback(srv.port()), store, new Events());
+            d1.setVault(new SourceVault(vdir, key, now::get));
+            String id = newId();
+            d1.start(id, srv.url("/v.mp4"), "Clip", PAGE_CTX);
+            long until = System.currentTimeMillis() + 5_000;
+            while (store.created.get() < 1 && System.currentTimeMillis() < until) Thread.sleep(10);
+            DirStore after = new DirStore("vault-forms-after");
+            after.journal = store.loadJournal();
+            Events ev = new Events();
+            DirectDownloads d2 = engine(LocalTestClients.loopback(srv.port()), after, ev);
+            d2.setVault(new SourceVault(vdir, key, now::get));
+            stall.set(false);
+            int before = srv.requests.get();
+            expect(before == 4 && d2.resumeStored() == 1, "stored source: " + before);
+            expect(ev.await(id, 10_000).equals("done"), "resumed: " + ev.finished.get(id));
+            expect(srv.requests.get() == before + 1, "accepted at once after the restart: " + (srv.requests.get() - before));
+            expect(java.util.Arrays.equals(fileSha(after.only()), expectedSha(total)), "sha-256 after restart");
+            d1.stopAll();
         }
     }
 

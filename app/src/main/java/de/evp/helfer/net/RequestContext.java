@@ -33,5 +33,5 @@ public final class RequestContext {
     public RequestContext withoutReferer() { return referer == null ? this : of(null, userAgent); }
 
     /** Referer für ein Ziel: nie von einer HTTPS-Seite an ein HTTP-Ziel (wie die Browser-Voreinstellung). */
-    String refererFor(boolean httpsTarget) { return referer == null || (referer.startsWith("https:") && !httpsTarget) ? null : referer; }
+    public String refererFor(boolean httpsTarget) { return referer == null || (referer.startsWith("https:") && !httpsTarget) ? null : referer; }
 }

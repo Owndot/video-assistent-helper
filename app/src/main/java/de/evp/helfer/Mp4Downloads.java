@@ -590,7 +590,8 @@ final class Mp4Downloads implements DownloadStore, DirectDownloads.Listener {
         if (reason.equals("network")) return Tr.t("Netzwerk unterbrochen", "network interrupted");
         if (reason.equals("stopped")) return Tr.t("Helfer-App wurde beendet", "helper app was stopped");
         if (reason.startsWith("http_5") || reason.equals("http_429")) return Tr.t("Server überlastet", "server busy");
-        if (reason.equals("http_403") || reason.equals("http_401")) return Tr.t("Zugriff abgelaufen", "access expired");
+        if (reason.equals("http_403")) return Tr.t("Server lässt die App nicht zu", "the server does not admit the app");
+        if (reason.equals("http_401")) return Tr.t("Anmeldung nötig", "sign-in required");
         if (reason.equals("not_mp4") || reason.equals("type")) return Tr.t("keine MP4-Datei", "not an MP4 file");
         if (reason.equals("too_large")) return Tr.t("Datei zu groß", "file too large");
         if (reason.startsWith("blocked_")) return Tr.t("Ziel nicht erlaubt", "target not allowed");

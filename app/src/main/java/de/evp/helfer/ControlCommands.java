@@ -194,6 +194,15 @@ public final class ControlCommands {
         return s.substring(0, s.length() - 1) + ",\"dashdl\":{\"v\":1,\"profiles\":[\"fmp4-avc-aac\"],\"fp\":\"kadri-dash-fp/1\",\"ctx\":1,\"alt\":1,\"urlq\":1}}";
     }
 
+    /**
+     * Wie oben; {@code mp4} true: MP4-Downloads versuchen es nach einer Abweisung (403) in den weiteren Formen
+     * ({@code DirectDownloads.Form}) – dann zusätzlich {@code "mp4dl":{"v":1,"forms":1}}. Alte Kadri-Versionen ignorieren das Feld.
+     */
+    public static String statusJson(String appVersion, boolean overlay, boolean write, int volStep, int volMax, float bright, Boolean hlsOpus, boolean dash, boolean mp4) {
+        String s = statusJson(appVersion, overlay, write, volStep, volMax, bright, hlsOpus, dash);
+        return mp4 ? s.substring(0, s.length() - 1) + ",\"mp4dl\":{\"v\":1,\"forms\":1}}" : s;
+    }
+
     private static String statusJsonBase(String appVersion, boolean overlay, boolean write, int volStep, int volMax, float bright) {
         String app = appVersion == null ? "?" : appVersion.replaceAll("[^0-9A-Za-z.+-]", "");
         if (app.length() > 32) app = app.substring(0, 32);

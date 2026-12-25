@@ -44,12 +44,13 @@ public final class ChannelHarness implements ChannelServer.Host {
         float bright = 0.5f, systemBright = 0.5f;
         boolean overriding;
         volatile boolean hls;   // P4b: Fähigkeit wie HelferService (nur mit HLS-Engine)
+        volatile boolean mp4;   // Fähigkeit "mp4dl" wie HelferService (nur mit MP4-Engine)
         volatile boolean dash;  // S3c: Fähigkeit "dashdl" wie HelferService (nur mit DASH-Engine)
         @Override public synchronized void bright(float level) { brights++; beats++; overriding = true; bright = Math.max(0.01f, Math.min(1f, level)); }
         @Override public synchronized void vol(float level) { vols++; step = Math.round(Math.max(0f, Math.min(1f, level)) * max); }
         @Override public synchronized void beat() { beats++; }
         @Override public synchronized void end() { ends++; overriding = false; bright = systemBright; }
-        @Override public synchronized String status() { return ControlCommands.statusJson("harness", true, false, step, max, bright, hls ? Boolean.FALSE : null, dash); }
+        @Override public synchronized String status() { return ControlCommands.statusJson("harness", true, false, step, max, bright, hls ? Boolean.FALSE : null, dash, mp4); }
         synchronized String describe() {
             return String.format(Locale.ROOT, "DEVICE bright=%.4f overriding=%b volStep=%d beats=%d ends=%d brights=%d vols=%d", bright, overriding, step, beats, ends, brights, vols);
         }
@@ -94,6 +95,7 @@ public final class ChannelHarness implements ChannelServer.Host {
     private ChannelServer newServer() {
         device.hls = downloads != null && downloads.hls != null;
         device.dash = downloads != null && downloads.dash != null;
+        device.mp4 = downloads != null;
         return new ChannelServer(this, device, downloads == null ? null : downloads.engine, downloads == null ? null : downloads.hls,
             downloads == null ? null : downloads.dash);
     }

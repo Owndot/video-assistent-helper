@@ -39,6 +39,9 @@ import de.evp.helfer.net.SafeResponse;
  *   <li>P4c: vor jedem erneuten Verbindungsaufbau (Fortsetzen oder erster Abruf nach Netzfehler bzw. 408/429/5xx)
  *       wartet der Auftrag mit wachsender Pause ({@link Retry}); ohne Netz ohne Anfragen, bis es zurück ist. Nie nach
  *       Abbruch, Sicherheitsprüfung, 401/403/404/410, geänderter Datei oder ohne starken ETag.</li>
+ *   <li>Weist der Server den ersten Abruf mit 403 ab, folgt dieselbe Adresse höchstens dreimal in anderer Form ({@link Form}),
+ *       jede genau einmal und ohne Pause; danach ist der Auftrag endgültig abgewiesen. Nie mit Cookies oder Anmeldung,
+ *       nie nach einer Sicherheitsprüfung, nie bei 401/404/410 und nie mitten in einer Datei.</li>
  *   <li>Abbruch jederzeit (auch während Verbindungsaufbau); jedes Ende ohne Erfolg entfernt das Unfertige.</li>
  *   <li>Antworten, Journal und Rückmeldungen enthalten nie die URL.</li>
  * </ul>
@@ -85,7 +88,35 @@ public final class DirectDownloads implements ControlCommands.DownloadControl {
         final SafeHttpClient.Cancellation cancel = new SafeHttpClient.Cancellation();
         // Anfragekontext dieses Auftrags (Referer der Seitenherkunft, Browser-User-Agent) – nie Cookies/Authorization
         volatile RequestContext context = RequestContext.NONE;
+        // Form, in der der Server die Datei herausgab (auch das Fortsetzen nutzt sie); null = erste Form
+        volatile Form form;
+        volatile String tries = "";   // Antwortcodes je Form nach einer Abweisung ("403,403,200"), 0 = keine Antwort
         Job(String id, String title) { this.id = id; this.title = title; }
+    }
+
+    /**
+     * Weitere Formen desselben Abrufs nach einer Abweisung (403), in dieser Reihenfolge. Es bleibt dieselbe Adresse mit denselben
+     * Prüfungen; geändert wird nur, wie die Anfrage aussieht. Manche Server geben eine öffentliche Datei nur einem Abruf, wie ihn
+     * ein Videoplayer stellt (Bereich ab 0, HTTP/2), andere nur ohne fremde Seitenherkunft, wieder andere weisen eine
+     * Browser-Kennung ohne Browser ab und lassen die App unter ihrem eigenen Namen zu.
+     */
+    enum Form {
+        /** wie ein Videoplayer ({@link SafeHttpClient#likePlayer()}, {@code Range: bytes=0-}) */
+        PLAYER,
+        /** ebenso, ohne die Herkunft der Seite */
+        PLAYER_NO_REFERER,
+        /** wie beim ersten Mal, aber unter der eigenen Kennung der App und ohne Seitenherkunft */
+        OWN_NAME;
+
+        /** Nur Formen, die sich von allen vorherigen unterscheiden. */
+        boolean differs(RequestContext given, String url) {
+            boolean referred = given.refererFor(url.regionMatches(true, 0, "https:", 0, 6)) != null;
+            return this == PLAYER || (this == PLAYER_NO_REFERER ? referred : referred || given.userAgent != null);
+        }
+
+        RequestContext context(RequestContext given) {
+            return this == PLAYER ? given : this == PLAYER_NO_REFERER ? given.withoutReferer() : RequestContext.NONE;
+        }
     }
 
     /** Endgültiger Ausgang eines Auftrags (für den Abbruch der Schleife). */
@@ -116,7 +147,7 @@ public final class DirectDownloads implements ControlCommands.DownloadControl {
         return e.getClass().getSimpleName() + (at == null ? "" : " at " + c.substring(c.lastIndexOf('.') + 1) + "." + at.getMethodName() + ":" + at.getLineNumber());
     }
 
-    private final SafeHttpClient http;
+    private final SafeHttpClient http, player;
     private final DownloadStore store;
     private final Listener listener;
     private final long callTimeoutMs;
@@ -148,6 +179,7 @@ public final class DirectDownloads implements ControlCommands.DownloadControl {
         this.slots = slots;
         // Jede Anfrage auf eigener Verbindung: nie eine ruhende, vom Server schon geschlossene (SafeHttpClient#withoutConnectionReuse).
         this.http = http.withoutConnectionReuse();
+        this.player = http.likePlayer();
         this.store = store;
         this.listener = listener;
         this.callTimeoutMs = callTimeoutMs;
@@ -356,7 +388,7 @@ public final class DirectDownloads implements ControlCommands.DownloadControl {
             if (!store.writable()) throw new Fail("storage_permission");
             response = open(job, url);
             checkCancelled(job);
-            if (response.code() != 200) throw new Fail("http_" + response.code());
+            if (response.code() != 200 && !wholeRange(job.form, response)) throw new Fail("http_" + response.code());
             long total = response.contentLength();
             if (total <= 0) throw new Fail("no_length");
             if (total > MAX_FILE_BYTES) throw new Fail("too_large");
@@ -406,7 +438,7 @@ public final class DirectDownloads implements ControlCommands.DownloadControl {
                         // If-Range: der Server liefert 206 nur für dieselbe Darstellung, sonst 200 (dann Fehler, nie Mischen).
                         // Grenze = Gesamtlänge: eine falsche Antwort (200 statt 206) wird so von checkResume benannt.
                         try {
-                            response = http.get(finalUrl, job.bytes, total - 1, etag, total, callTimeoutMs, job.cancel,
+                            response = client(job.form).get(finalUrl, job.bytes, total - 1, etag, total, callTimeoutMs, job.cancel,
                                 sameHost(finalUrl, url) ? job.context : job.context.withoutReferer());
                         } catch (NetBlockedException blocked) {
                             throw blocked;
@@ -500,9 +532,67 @@ public final class DirectDownloads implements ControlCommands.DownloadControl {
     /**
      * Erster Abruf. Netzfehler beim Verbindungsaufbau oder 408/429/5xx: nach wachsender Pause erneut (es ist noch
      * nichts geschrieben, also kein doppelter Download), höchstens {@link #MAX_RESUMES}-mal; jede andere Antwort
-     * geht unverändert an die Prüfungen in {@link #run}.
+     * geht unverändert an die Prüfungen in {@link #run}. Bei 403 folgen die weiteren Formen ({@link #otherForms}).
      */
     private SafeResponse open(Job job, String url) throws Exception {
+        SafeResponse r = first(job, url);
+        if (r.code() != 403) return r;
+        r.close();
+        return otherForms(job, url);
+    }
+
+    /**
+     * Der Server hat abgewiesen (403): jede weitere {@link Form} genau einmal, bis eine die ganze Datei bringt. Keine Pausen und
+     * keine Wiederholungen; meldet der Server Überlastung oder „zu viele Anfragen“, ist sofort Schluss. Bringt keine etwas, bleibt
+     * es beim Grund der ersten Antwort. Eine abgelehnte Sicherheitsprüfung beendet den Auftrag wie immer.
+     */
+    private SafeResponse otherForms(Job job, String url) throws Exception {
+        final RequestContext given = job.context;
+        job.tries = "403";
+        for (Form f : Form.values()) {
+            if (!f.differs(given, url)) continue;
+            checkCancelled(job);
+            boolean range = f != Form.OWN_NAME;
+            RequestContext as = f.context(given);
+            SafeResponse r;
+            try {
+                r = client(f).get(url, range ? 0 : -1, -1, null, MAX_FILE_BYTES, callTimeoutMs, job.cancel, as);
+            } catch (NetBlockedException blocked) {
+                throw blocked;
+            } catch (IOException e) {
+                checkCancelled(job);
+                job.tries += ",0";
+                continue;
+            }
+            int code = r.code();
+            job.tries += "," + code;
+            // Nur eine Antwort, die wirklich nach der Datei aussieht (keine Hinweisseite mit 200): alles Weitere prüft run
+            if ((code == 200 || wholeRange(f, r)) && r.contentLength() > 0 && acceptedType(r.contentType())) {
+                job.form = f;
+                job.context = as;
+                return r;
+            }
+            r.close();
+            if (Retry.transientStatus(code)) break;
+        }
+        throw new Fail("http_403");
+    }
+
+    private SafeHttpClient client(Form f) { return f == null || f == Form.OWN_NAME ? http : player; }
+
+    /** 206 auf {@code Range: bytes=0-}: nur, wenn der Bereich genau die ganze Datei ist. Ohne eigene Bereichsanfrage nie. */
+    static boolean wholeRange(Form f, SafeResponse r) {
+        if (f == null || f == Form.OWN_NAME || r.code() != 206) return false;
+        String cr = r.contentRange();
+        Matcher m = cr == null ? null : CONTENT_RANGE.matcher(cr.trim());
+        if (m == null || !m.matches()) return false;
+        try {
+            long total = Long.parseLong(m.group(3));
+            return Long.parseLong(m.group(1)) == 0 && Long.parseLong(m.group(2)) == total - 1 && r.contentLength() == total;
+        } catch (NumberFormatException e) { return false; }
+    }
+
+    private SafeResponse first(Job job, String url) throws Exception {
         for (int attempt = 0; ; attempt++) {
             SafeResponse r;
             try {
@@ -648,7 +738,8 @@ public final class DirectDownloads implements ControlCommands.DownloadControl {
         Retry.Wait w = j.state == State.RUNNING ? j.wait : Retry.Wait.NONE;
         return "{\"ok\":true,\"id\":\"" + j.id + "\",\"state\":\"" + j.state.name().toLowerCase(Locale.ROOT) + "\",\"bytes\":" + j.bytes
             + ",\"total\":" + j.total + ",\"reason\":\"" + j.reason + "\""
-            + (w == Retry.Wait.NONE ? "" : ",\"wait\":\"" + (w == Retry.Wait.OFFLINE ? "offline" : "retry") + "\"") + "}";
+            + (w == Retry.Wait.NONE ? "" : ",\"wait\":\"" + (w == Retry.Wait.OFFLINE ? "offline" : "retry") + "\"")
+            + (j.tries.isEmpty() ? "" : ",\"tries\":\"" + j.tries + "\"") + "}";
     }
 
     private static String busy(String id) { return "{\"ok\":false,\"id\":\"" + id + "\",\"state\":\"busy\"}"; }

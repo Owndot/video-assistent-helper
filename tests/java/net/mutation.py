@@ -24,6 +24,11 @@ MUTATIONS = [
     ('peer check removed', NET + 'SafeHttpClient.java', 'rules.checkEndpoint(s.getInetAddress(), s.getPort(), true);', ''),
     ('DNS answers unchecked', NET + 'SafeHttpClient.java', 'rules.checkResolved(host, addresses);', ''),
     ('HTTP/2 allowed', NET + 'SafeHttpClient.java', '.protocols(Collections.singletonList(Protocol.HTTP_1_1))', ''),
+    # HTTP/2 nur in der Form nach einer Abweisung (likePlayer) – ohne Bündelung, mit allen Prüfungen
+    ('likePlayer: coalescing across hosts', NET + 'SafeHttpClient.java', '.hostnameVerifier((host, session) -> names.verify(host, session))', ''),
+    ('likePlayer: host names not verified', NET + 'SafeHttpClient.java', '.hostnameVerifier((host, session) -> names.verify(host, session))', '.hostnameVerifier((host, session) -> true)'),
+    ('likePlayer: guard removed', NET + 'SafeHttpClient.java', 'b.addNetworkInterceptor(networkGuard(rules, true));', ''),
+    ('normal guard accepts HTTP/2 and client offers it', NET + 'SafeHttpClient.java', '.protocols(Collections.singletonList(Protocol.HTTP_1_1))', '.protocols(Arrays.asList(Protocol.HTTP_2, Protocol.HTTP_1_1))'),
     ('transparent gzip', NET + 'SafeHttpClient.java', '.header("Accept-Encoding", "identity")', ''),
     ('header limit removed', NET + 'SafeHttpClient.java', 'response.headers().byteCount() > MAX_RESPONSE_HEADER_BYTES', 'false'),
     ('CGNAT allowed', NET + 'AddressPolicy.java', '{0x64400000, 10},', ''),

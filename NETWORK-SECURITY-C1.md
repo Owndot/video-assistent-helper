@@ -42,7 +42,7 @@ Die Socket-Factory allein sichert **nicht** alle Wege ab. Gefundene Lücken und 
 | `new Socket()` | folgt dem `ProxySelector` für `socket://` – mit `socksProxyHost` geht die Verbindung über einen SOCKS-Proxy, die Prüfung sieht nur das Ziel, nicht den Proxy | Sockets mit `new Socket(Proxy.NO_PROXY)`; Gegenprobe im Test: ein gewöhnlicher Socket nutzt den SOCKS-Selector, der geprüfte nicht |
 | SOCKS-/HTTP-Proxy in OkHttp | SOCKS-Routen erzeugen `new Socket(proxy)` an der Factory vorbei | `.proxy(Proxy.NO_PROXY)`; System-Eigenschaften und `ProxySelector.setDefault` im Test wirkungslos |
 | IP-Literal in der URL | OkHttp fragt bei Literalen kein `Dns` | URL-Prüfung + Socket-Prüfung |
-| HTTP/2-Verbindungsbündelung | eine bestehende Verbindung kann für einen anderen Hostnamen wiederverwendet werden | nur HTTP/1.1 (ALPN bietet nur `http/1.1`, im Test geprüft) |
+| HTTP/2-Verbindungsbündelung | eine bestehende Verbindung kann für einen anderen Hostnamen wiederverwendet werden | nur HTTP/1.1 (ALPN bietet nur `http/1.1`, im Test geprüft); einzige Ausnahme `likePlayer()`, siehe unten |
 | Pool-Wiederverwendung | keine neue Verbindung, also keine Socket-Prüfung | Interceptor prüft die Gegenstelle bei jeder Anfrage; die Verbindung wurde beim Aufbau geprüft, Rebinding kann sie nicht umlenken |
 | Interceptor-„Superkräfte“ (OkHttp 5.4: Interceptoren dürfen DNS/Socket-Factory je Aufruf ersetzen) | fremder Interceptor könnte Prüfungen umgehen | Client und Builder nie herausgegeben; keine fremden Interceptoren; CI-Sperre |
 | andere `createSocket(host, port…)`-Überladungen | würden ohne Prüfung verbinden | implementiert über den geprüften `connect()` |
@@ -70,6 +70,19 @@ Die Socket-Factory allein sichert **nicht** alle Wege ab. Gefundene Lücken und 
   gestreamte Länge laufend). `Accept-Encoding: identity`, kein transparentes gzip.
 - TLS: System-Vertrauensspeicher, OkHttp-Hostnamenprüfung, TLS 1.2/1.3 (`MODERN_TLS`).
 - Streaming: HTTP/1.1 mit Gegendruck über TCP; kein 16-MiB-Empfangsfenster wie bei HTTP/2.
+
+### Ausnahme: `SafeHttpClient.likePlayer()` (zweiter Versuch nach HTTP 403)
+
+Nur die MP4-Download-Engine nutzt sie, nur nach einer Abweisung (DOWNLOADS-C2.md, „Abweisung mit 403“). Anders ist allein die
+Form der Anfrage: HTTP/2 wird angeboten, dazu `Accept: */*` und die Gerätesprache. Unverändert: URL-, DNS-, Socket- und
+Gegenstellenprüfung, Weiterleitungsregeln, Zeit- und Größengrenzen, TLS-Prüfung, keine Cookies, keine Anmeldung, höchstens eine
+Netzwerkanfrage je Aufruf. Keine nachgeahmten Browser-Angaben (`Sec-*`, `Origin`) und kein nachgebildeter TLS-Fingerabdruck.
+
+- Bündelung über Hostnamen: OkHttp bündelt nur, wenn seine eigene Namensprüfung gesetzt ist; hier ist sie umhüllt (gleiches
+  Ergebnis, anderes Objekt). Unabhängig davon lehnt der Interceptor jede Verbindung ab, die für einen anderen Host aufgebaut
+  wurde. Beides ist im Test gegen einen echten HTTP/2-Server und mit Rückbauproben geprüft.
+- Restrisiko: Bei HTTP/2 kann OkHttp bis zu 16 MiB je Verbindung puffern, wenn der Speicher des Geräts langsamer ist als das
+  Netz. Betrifft höchstens die zwei gleichzeitigen Aufträge und nur, wenn der Server die erste Form abgewiesen hat.
 
 ## Tests
 

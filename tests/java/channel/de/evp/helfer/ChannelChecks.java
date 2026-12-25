@@ -345,6 +345,10 @@ public final class ChannelChecks {
         String caps = ControlCommands.statusJson("1.0", true, true, 3, 15, 0.5f, Boolean.FALSE);
         check(!plain.contains("\"hls\""), "old status reports hls");
         check(caps.equals(plain.substring(0, plain.length() - 1) + ",\"hls\":{\"v\":1,\"profiles\":[\"ts-avc-aac\",\"fmp4-avc-aac\"],\"opus\":false,\"ctx\":1}}"), caps);
+        // "mp4dl" nur mit MP4-Engine; ohne sie bleibt der Status Zeichen für Zeichen wie bisher
+        String forms = ControlCommands.statusJson("1.0", true, true, 3, 15, 0.5f, Boolean.FALSE, false, true);
+        check(forms.equals(caps.substring(0, caps.length() - 1) + ",\"mp4dl\":{\"v\":1,\"forms\":1}}"), forms);
+        check(caps.equals(ControlCommands.statusJson("1.0", true, true, 3, 15, 0.5f, Boolean.FALSE, false, false)), "status without mp4 changed");
         passed++;
     }
 

@@ -38,7 +38,7 @@ MUTATIONS = [
     ('job slots never report idle', 'de/evp/helfer/dl/JobSlots.java', 'private void freed() { if (--used == 0) report(false); }', 'private void freed() { --used; }'),
     ('job slots report every acquire', 'de/evp/helfer/dl/JobSlots.java', 'private void occupied() { if (++used == 1) report(true); }', 'private void occupied() { ++used; report(true); }'),
     ('late listener not told about running job', 'de/evp/helfer/dl/JobSlots.java', 'if (used > 0) report(true);', ''),
-    ('status not checked', DL, 'if (response.code() != 200) throw new Fail("http_" + response.code());', ''),
+    ('status not checked', DL, 'if (response.code() != 200 && !wholeRange(job.form, response)) throw new Fail("http_" + response.code());', ''),
     ('content-length optional', DL, 'if (total <= 0) throw new Fail("no_length");', 'if (total <= 0) total = Long.MAX_VALUE;'),
     ('content type not checked', DL, 'if (!acceptedType(response.contentType())) throw new Fail("type");', ''),
     ('mp4 signature not checked', DL, 'if (h < 8 || !mp4Signature(head)) throw new Fail("not_mp4");', 'if (h < 8) throw new Fail("not_mp4");'),
@@ -52,8 +52,21 @@ MUTATIONS = [
      'private static void write(OutputStream out, byte[] b, int n) throws IOException {\n        out.write(b, 0, n);'),
     ('resume without strong ETag', DL, 'if (resumes >= MAX_RESUMES || etag == null) throw new Fail("network", interrupted, true);', 'if (resumes >= MAX_RESUMES) throw new Fail("network", interrupted, true);'),
     ('weak or invalid etag accepted', DL, 'return SafeHttpClient.isStrongEtag(etag) ? etag : null;', 'return etag;'),
-    ('If-Range not sent', DL, 'response = http.get(finalUrl, job.bytes, total - 1, etag, total, callTimeoutMs, job.cancel,',
-     'response = http.get(finalUrl, job.bytes, total - 1, null, total, callTimeoutMs, job.cancel,'),
+    ('If-Range not sent', DL, 'response = client(job.form).get(finalUrl, job.bytes, total - 1, etag, total, callTimeoutMs, job.cancel,',
+     'response = client(job.form).get(finalUrl, job.bytes, total - 1, null, total, callTimeoutMs, job.cancel,'),
+    # Weitere Formen nach einer Abweisung (403): begrenzt, nur 403, nie ein Teil oder eine Hinweisseite als Datei
+    ('forms also after 404', DL, 'if (r.code() != 403) return r;', 'if (r.code() != 403 && r.code() != 404) return r;'),
+    ('forms go on after overload', DL, 'if (Retry.transientStatus(code)) break;', ''),
+    ('forms repeat an identical request', DL, 'if (!f.differs(given, url)) continue;', ''),
+    # Nicht als Probe: checkCancelled vor jeder Form ist die zweite Absicherung (ein abgebrochenes Token bricht jeden späteren Aufruf ab)
+    ('partial range taken as the whole file', DL, ' && Long.parseLong(m.group(2)) == total - 1 && r.contentLength() == total;', ';'),
+    # multipart/byteranges: keine eigene Probe, der Typ gehört nicht zu acceptedType (geprüft im Test „forms“)
+    ('page taken as the file', DL, ' && r.contentLength() > 0 && acceptedType(r.contentType())) {', ') {'),
+    ('206 accepted without a range request', DL, 'if (f == null || f == Form.OWN_NAME || r.code() != 206) return false;', 'if (r.code() != 206) return false;'),
+    ('resume in another form', DL, 'response = client(job.form).get(finalUrl', 'response = http.get(finalUrl'),
+    ('own name still with the browser identification', DL, 'this == PLAYER_NO_REFERER ? given.withoutReferer() : RequestContext.NONE;', 'given.withoutReferer();'),
+    ('page origin kept in the form without it', DL, 'this == PLAYER_NO_REFERER ? given.withoutReferer() : RequestContext.NONE;', 'this == PLAYER_NO_REFERER ? given : RequestContext.NONE;'),
+    ('accepted form not remembered for the restart', DL, '                job.context = as;\n', ''),
     # Anfragekontext (Referer der Seitenherkunft): nie an einen anderen Host nach Weiterleitung, nie HTTPS-Seite -> HTTP-Ziel
     ('Referer an fremden Host nach Weiterleitung', NET, 'current.host().equals(firstHost) ? ctx.refererFor(current.isHttps()) : null',
      'ctx.refererFor(current.isHttps())'),

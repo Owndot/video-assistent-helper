@@ -131,7 +131,7 @@ Dateiname und Benachrichtigungstitel stammen nur aus `name` (gefiltert: Buchstab
 |---|---|
 | nur SafeHttpClient, kein HttpURLConnection/DownloadManager/Fetcher/Socket/WebView/Cookie-Weg in `dl/`, `Mp4Downloads`, `ControlCommands`, `ChannelServer`; `Downloads.start` ohne Aufrufer; `Mp4Downloads` nur mit `SafeHttp.client` | `tools/check-network-layer.sh` + Selbsttest (22 eingeschleuste Verstöße) |
 | abgelehnte Prüfung → kein Ausweichen | JVM: 13 private/lokale/ungültige Ziele mit dem strengen Client → `blocked_*`, **0 Verbindungen** zum lauschenden Server; Weiterleitung auf ein unzulässiges Ziel → 1 Anfrage, Zielserver nie kontaktiert. Gerät: 8 Ziele über den echten Kanal mit dem Produktiv-Client, lokaler Port nie kontaktiert |
-| keine Cookies/Zugangsdaten | Parser lehnt jedes Zusatzfeld ab (Kanal-Prüfungen, auch über Noise KK); Server sieht weder Cookie, Authorization, Referer noch Origin |
+| keine Cookies/Zugangsdaten | Parser lehnt jedes Zusatzfeld ab (Kanal-Prüfungen, auch über Noise KK); Server sieht weder Cookie noch Authorization noch Origin (Seitenherkunft als Referer und Browser-Kennung nur, wenn Kadri sie als Anfragekontext übergibt) |
 | Doppelstarts | gleiche Kennung während, nach und nach einem Neustart (Journal): genau 1 Anfrage; Journal-Fehler → kein Abruf; beschädigtes Journal → Downloads aus |
 | Längen/Range | falscher Status, 206 auf normale Anfrage, chunked/0 ohne Länge, zu groß, Abbruch ohne ETag, mit schwachem oder ungültigem ETag und nur mit Last-Modified (kein Fortsetzen), Fortsetzen mit If-Range erfolgreich (SHA-256 gleich), If-Range bei geänderter Darstellung, 200 auf Range, falscher Start/Ende/Gesamt, kaputter Header, falsche Länge, geänderter/fehlender/schwacher ETag, multipart, gzip, 416, höchstens 3 Fortsetzungen |
 | Speicherberechtigung (API 26–28) | verweigert → `storage_permission`, 0 Verbindungen (JVM und API-26-Gerät); API 34: keine Speicherberechtigung angefordert |
@@ -256,6 +256,24 @@ Von den API-26-Tests gefunden und behoben:
 1. fsync nach dem Schließen (C2): jeder Download endete als `storage`.
 2. Nur WRITE angefragt (diese Runde): ohne READ vergibt Android 8–9 keine Schreib-Ansicht des gemeinsamen
    Speichers, der Ordner ließ sich nicht anlegen. Jetzt READ+WRITE (beide nur bis API 28).
+
+## Abweisung mit 403
+
+Manche Server geben eine öffentliche Datei dem Browser, der App aber nicht. Weist der Server den **ersten** Abruf mit 403 ab, folgt
+dieselbe Adresse deshalb höchstens dreimal in anderer Form, jede genau einmal und ohne Pause (`DirectDownloads.Form`):
+
+1. wie ein Videoplayer (`SafeHttpClient.likePlayer()`, `Range: bytes=0-`), Kennung und Seitenherkunft wie übergeben;
+2. ebenso ohne Seitenherkunft – nur, wenn überhaupt eine mitging;
+3. wie beim ersten Mal, aber unter der eigenen Kennung der App (`Helper/1 …`) und ohne Seitenherkunft.
+
+- Nie bei 401, 404 oder 410, nie nach einer Sicherheitsprüfung, nie mitten in einer Datei, nie mit Cookies oder Anmeldung.
+- 429 und Serverfehler beenden die Reihe sofort. Eine Hinweisseite (kein Videotyp) oder ein Teilbereich gilt nicht als Datei.
+- Eine 206-Antwort zählt nur, wenn ihr Bereich genau die ganze Datei ist; alle weiteren Prüfungen (Länge, Typ, MP4-Anfang,
+  Speicher, Menge) sind dieselben wie bei 200. Fortgesetzt wird in der Form, die der Server angenommen hat.
+- Bringt keine Form etwas, bleibt es bei `http_403`. Der Status nennt die Antwortcodes je Form (`"tries":"403,403,206"`, 0 = keine
+  Antwort) – nur Zahlen, keine Adresse.
+- Fähigkeit im Gerätestatus: `"mp4dl":{"v":1,"forms":1}`. Ältere Kadri-Versionen ignorieren das Feld.
+- Keine Zusage: Server, die Programme außerhalb des Browsers grundsätzlich erkennen, weisen die App weiterhin ab.
 
 ## Verbleibende Risiken
 
