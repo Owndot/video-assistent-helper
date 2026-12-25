@@ -116,6 +116,9 @@ public final class DashManifest {
         /** Abgedeckte Zeit in Sekunden. */
         public BigDecimal covered = BigDecimal.ZERO;
         public long maxSegmentTicks;
+        /** Geglättete Rundungsfugen der Zeitleiste (0: exakt durchgehend) und ihre Summe in Ticks (|Abweichung|). */
+        public int joints;
+        public long jointTicks;
 
         Representation(int index, int set, int period, String id, long bandwidth, String mimeType, String codecs, DashXml.El el, String base,
                        List<Prop> cp, List<Prop> ess, List<Prop> sup, List<Prop> ach) {
@@ -509,6 +512,8 @@ public final class DashManifest {
         int first, count;
         BigDecimal covered = BigDecimal.ZERO;
         long maxD;
+        int joints;
+        long jointTicks;
         static Exp excl(String why) { Exp e = new Exp(); e.excluded = why; return e; }
     }
 
@@ -525,6 +530,7 @@ public final class DashManifest {
         if (e.excluded != null) return;
         r.runT = e.runT; r.runD = e.runD; r.runOrd = e.runOrd; r.runCnt = e.runCnt;
         r.first = e.first; r.count = e.count; r.covered = e.covered; r.maxSegmentTicks = e.maxD;
+        r.joints = e.joints; r.jointTicks = e.jointTicks;
         if (r.media != null) {
             int maxLen = r.media.prefix.length() + r.media.suffix.length() + Math.max(r.media.width, 16);
             if (maxLen > de.evp.helfer.hls.HlsUri.MAX_URI_CHARS) r.excluded = "uri-length";
@@ -538,14 +544,30 @@ public final class DashManifest {
         long pto = r.pto == null ? 0 : r.pto;
         BigDecimal pdTicks = p.effectiveDuration.multiply(BigDecimal.valueOf(ts));
         List<long[]> runs = new ArrayList<>();   // {t, d, cnt}
-        int total = 0;
+        int total = 0, joints = 0;
+        long jointTicks = 0;
         if (r.tlRaw != null) {
             long end = -1;
             for (int k = 0; k < r.tlCount; k++) {
                 long t = r.tlRaw[k * 3], d = r.tlRaw[k * 3 + 1], rr = r.tlRaw[k * 3 + 2];
                 if (d <= 0) return Exp.excl("zero-duration");
                 if (t == DashXml.NO_T) t = k == 0 ? 0 : end;
-                else if (k > 0 && t != end) return Exp.excl(t > end ? "timeline-gap" : "timeline-overlap");
+                else if (k > 0 && t != end) {
+                    // Rundung des Packagers: Beginn (S@t) und Summe der Dauern weichen um höchstens 1/15 s voneinander ab
+                    // (DashLimits.MAX_JOINT_FRACTION, dieselbe Grenze wie verbreitete Player). Dann gilt der ausdrücklich
+                    // genannte Beginn und das vorige Stück endet genau dort – sonst bliebe jede Abweichung in der Summe stehen.
+                    // Größere Lücken und Überlappungen bleiben ausgeschlossen.
+                    long diff = t - end;
+                    long[] prev = runs.get(runs.size() - 1);
+                    if (Math.abs(diff) > ts / DashLimits.MAX_JOINT_FRACTION || prev[1] + diff <= 0) return Exp.excl(diff > 0 ? "timeline-gap" : "timeline-overlap");
+                    joints++;
+                    jointTicks += Math.abs(diff);
+                    if (prev[2] == 1) prev[1] += diff;
+                    else {
+                        prev[2]--;
+                        runs.add(new long[] {prev[0] + prev[1] * prev[2], prev[1] + diff, 1});
+                    }
+                }
                 long cnt;
                 if (rr >= 0) {
                     cnt = rr + 1;
@@ -602,6 +624,7 @@ public final class DashManifest {
             maxD = Math.max(maxD, e.runD[i]);
         }
         e.maxD = maxD;
+        e.joints = joints; e.jointTicks = jointTicks;
         // Fenster der Periode: Stück k mit Präsentationsintervall [t−pto, t−pto+d) überlappt [0, Dauer).
         // Für ganze Zahlen s gilt s < Dauer ⇔ s < ⌈Dauer⌉ und e ≤ Dauer ⇔ e ≤ ⌊Dauer⌋ – so genügt long-Arithmetik.
         long ceil = pdTicks.setScale(0, RoundingMode.CEILING).min(BigDecimal.valueOf(Long.MAX_VALUE)).longValue();

@@ -36,7 +36,13 @@ M = [
     (D + 'DashManifest.java', 'if (!SEG_KNOWN.contains(k)) throw new DashException("addressing-attr");', ''),
     (D + 'DashManifest.java', 'if (tl.entryExtra) throw new DashException("addressing-attr");', ''),
     # Zeitleisten und Grenzen
-    (D + 'DashManifest.java', 'else if (k > 0 && t != end) return Exp.excl(t > end ? "timeline-gap" : "timeline-overlap");', ''),
+    (D + 'DashManifest.java', 'if (Math.abs(diff) > ts / DashLimits.MAX_JOINT_FRACTION || prev[1] + diff <= 0) return', 'if (prev[1] + diff <= 0) return'),
+    (D + 'DashManifest.java', 'if (Math.abs(diff) > ts / DashLimits.MAX_JOINT_FRACTION || prev[1] + diff <= 0) return', 'if (Math.abs(diff) > ts / DashLimits.MAX_JOINT_FRACTION) return'),
+    (D + 'DashManifest.java', 'if (prev[2] == 1) prev[1] += diff;', 'if (prev[2] == 1) prev[1] += 0;'),
+    (D + 'DashLimits.java', 'MAX_JOINT_FRACTION = 15;', 'MAX_JOINT_FRACTION = 14;'),
+    # WebM (VP9 + Opus): nur gleichartige Paare
+    (D + 'DashProfile.java', 'if (anyAudio && !paired(video, audio)) return new Verdict("dash-codec", video, audio, ex);', ''),
+    (D + 'DashProfile.java', 'vp09\\\\.0[02]', 'vp09\\\\.0[0-3]'),
     (D + 'DashManifest.java', 'BigDecimal left = pdTicks.add(BigDecimal.valueOf(pto)).subtract(BigDecimal.valueOf(t));', 'BigDecimal left = pdTicks.subtract(BigDecimal.valueOf(t));'),
     (D + 'DashManifest.java', 'if (nt == DashXml.NO_T || nt <= t || (nt - t) % d != 0) return Exp.excl("timeline-repeat");', 'if (nt == DashXml.NO_T) return Exp.excl("timeline-repeat");'),
     (D + 'DashManifest.java', 'if (miss.compareTo(BigDecimal.valueOf(DashLimits.COVERAGE_TOLERANCE_SECONDS)) > 0) return Exp.excl("coverage-mismatch");', ''),

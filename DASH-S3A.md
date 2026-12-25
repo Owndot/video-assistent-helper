@@ -260,6 +260,18 @@ KADRI_CHROMIUM=<chromium> python3 -I tests/java/dash/kadri_index.py <Kadri-Check
 bash tests/java/dash/run.sh --write-fp               # Golden-Text/Testvektoren v1 (Formatänderung ⇒ neue Version!)
 ```
 
+## Nachtrag: Rundungsfugen und zweites Profil WebM/VP9 + Opus
+
+- **Rundungsfugen.** Manche Packer runden jede Stückzeit einzeln. Dann überlappen sich `<S>`-Einträge um wenige Ticks oder
+  lassen ebenso kleine Lücken. Bisher galt jede solche Zeitleiste als widersprüchlich. Jetzt wird eine Fuge bis 1/15 s
+  (`DashLimits.MAX_JOINT_FRACTION`, abgerundet in Ticks der Spur) angenommen. Größere Fugen bleiben ein Ausschlussgrund
+  (`timeline-gap`/`timeline-overlap`), ebenso eine Fuge, die ein ganzes Stück verschluckt. Die Stückadressen (`$Time$`) bleiben
+  die des MPD, und die Summe der Fugen geht in die Toleranz der Dauerprüfung ein (`Track.jointSeconds`).
+- **WebM.** `DashProfile` kennt zwei Familien: `video/mp4` H.264 mit AAC-LC und `video/webm` VP9 (Profil 0/2) mit Opus. Ein Plan
+  mischt die Familien nie. VP9 in MP4, AV1, Vorbis und VP9 Profil 1/3 bleiben ausgeschlossen, ebenso `ContentProtection`.
+- **Fähigkeit.** `dashdl.profiles` enthält zusätzlich `webm-vp9-opus`, `dashdl.joint` ist 1.
+- **Vektoren.** `j01`–`j08` und `w01`–`w09`, jetzt 126 Vektoren über 111 Dateien, byte-gleich in Kadri.
+
 ## 7. Offen für S3b/S3c (nicht Teil von S3a)
 
 - **S3b:**

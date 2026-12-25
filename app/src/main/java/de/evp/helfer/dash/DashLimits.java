@@ -35,6 +35,11 @@ public final class DashLimits {
     public static final double MAX_TOTAL_SECONDS = 48 * 3600;
     /** Abweichung der abgedeckten Zeit von der Periodendauer (Rundung des Packagers). */
     public static final double COVERAGE_TOLERANCE_SECONDS = 1.0;
+    /**
+     * Fugen einer Zeitleiste: S@t darf vom Ende des vorigen Stücks um höchstens 1/15 s abweichen (Rundung des Packagers,
+     * z. B. Bilddauern in ganzen Millisekunden). Geteilt wird ganzzahlig (timescale / 15), damit Kadri gleich rechnet.
+     */
+    public static final int MAX_JOINT_FRACTION = 15;
     /** Ganze Zahlen höchstens 2^53−1: in Kadri (JavaScript) exakt darstellbar, damit beide gleich rechnen. */
     public static final long MAX_SAFE = 9_007_199_254_740_991L;
     /** @timescale ist im Standard ein vorzeichenloses 32-Bit-Feld. */

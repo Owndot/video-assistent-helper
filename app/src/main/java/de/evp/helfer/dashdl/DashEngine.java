@@ -32,6 +32,7 @@ import de.evp.helfer.dash.DashFingerprint;
 import de.evp.helfer.dash.DashLimits;
 import de.evp.helfer.dash.DashManifest;
 import de.evp.helfer.dash.DashPlan;
+import de.evp.helfer.dash.DashProfile;
 import de.evp.helfer.dl.DirectDownloads;
 import de.evp.helfer.dl.DownloadStore;
 import de.evp.helfer.dl.JobSlots;
@@ -46,7 +47,8 @@ import de.evp.helfer.net.RequestContext;
 import de.evp.helfer.net.SafeHttpClient;
 
 /**
- * S3b: DASH-VOD (S3-Profil: statisch, eine Periode, unverschlüsselt, fMP4 H.264 + AAC) → MP4 im Helfer.
+ * S3b: DASH-VOD (S3-Profil: statisch, eine Periode, unverschlüsselt) → eine Datei im Helfer: fMP4 mit H.264 + AAC wird MP4,
+ * WebM mit VP9 + Opus wird WebM ({@link Webm}, {@link WebmRemux}); alles andere am Ablauf ist gleich.
  *
  * Eigener Koordinator neben dem HLS-Koordinator; der HLS-Code bleibt unverändert und wird nur als Baustein benutzt:
  * {@link HlsFetch} (Init/Stücke: Länge, SHA-256, fsync, starker ETag), {@link HlsJournal} (Journal ohne Adressen, CRC je
@@ -89,6 +91,10 @@ public final class DashEngine implements ControlCommands.DashControl {
     static final long PLAN_DEADLINE_MS = 20_000;
     static final long HTTP_WAIT_MS = 10 * 60_000L;
     static final int MAX_AUTO_ATTEMPTS = 64;
+    /** Blöcke je Spur einer WebM-Datei: der Schreiber hält nur den Index der Vollbilder, nicht jede Probe (48 h Opus mit 20 ms). */
+    static final long WEBM_SAMPLES = 10_000_000;
+    /** WebM: größter Unterschied der PTO von Bild und Ton (Rundung, Opus-Vorlauf; mehr wäre hörbar). */
+    static final double SYNC_TOLERANCE_SECONDS = 0.2;
 
     public interface Clock { long nowMs(); }
 
@@ -97,6 +103,7 @@ public final class DashEngine implements ControlCommands.DashControl {
     private final DirectDownloads.Listener listener;
     private final File root;
     private final HlsRemux remux;
+    private final HlsRemux webmRemux = new WebmRemux();
     private final JobSlots slots;
     private final long maxSamples;
     private final HlsJournal.Hooks hooks;
@@ -171,8 +178,10 @@ public final class DashEngine implements ControlCommands.DashControl {
         final DashPlan.Track video, audio;
         final List<String> vRes, aRes;
         final long estimate;
+        final boolean webm;
         Chosen(Option option, DashPlan.Track video, DashPlan.Track audio, List<String> vRes, List<String> aRes, long estimate) {
             this.option = option; this.video = video; this.audio = audio; this.vRes = vRes; this.aRes = aRes; this.estimate = estimate;
+            this.webm = DashProfile.family(video.rep) == DashProfile.Family.WEBM;
         }
     }
 
@@ -248,7 +257,7 @@ public final class DashEngine implements ControlCommands.DashControl {
             if (o.audio == null) continue;
             // S3b speichert nur AAC-LC: HE-AAC/HE-AACv2 (mp4a.40.5/.29) lässt sich ohne Decoder nicht sicher gegen das
             // MPD prüfen (implizites SBR) → fail-closed nicht angeboten (Fmp4Inspect prüft die AudioSpecificConfig)
-            if (!AAC_LC.equals(o.audio.rep.codecs.trim())) continue;
+            if (!o.webm() && !AAC_LC.equals(o.audio.rep.codecs.trim())) continue;
             onlyHeAac = false;
             // Journalgrenze des HLS-Bausteins: Video + Ton zusammen höchstens MAX_PLAN_SEGMENTS + 2 Ressourcen
             int res = (o.video.count() + 1) + (o.audio.count() + 1);
@@ -262,6 +271,10 @@ public final class DashEngine implements ControlCommands.DashControl {
             d.append(",\"bandwidth\":").append(o.video.rep.bandwidth + o.audio.rep.bandwidth);
             d.append(",\"video\":\"").append(o.video.rep.codecs.trim()).append("\",\"audio\":\"").append(o.audio.rep.codecs.trim()).append('"');
             if (lang != null && lang.matches("[A-Za-z0-9-]{1,16}")) d.append(",\"lang\":\"").append(lang).append('"');
+            if (o.webm()) d.append(",\"container\":\"webm\"");
+            // Nummern der Darstellungen im MPD (Dokumentreihenfolge, durch den Abdruck auf beiden Seiten dieselben): mehrere Tonspuren
+            // ohne Sprachangabe und mit gleicher Bitrate wären sonst nicht unterscheidbar
+            d.append(",\"vr\":").append(o.video.rep.index).append(",\"ar\":").append(o.audio.rep.index);
             d.append(",\"played\":").append(pl).append('}');
             out.add(new Option(id, vi, ai, d.toString()));
         }
@@ -347,6 +360,7 @@ public final class DashEngine implements ControlCommands.DashControl {
         String failAt;                 // mpd | video_init | audio_init | video_segment | audio_segment (unter synchronized(job))
         int failIndex = -1;
         volatile RequestContext context = RequestContext.NONE;
+        volatile Webm.Track webmVideo, webmAudio;   // geprüfte Spuren, wenn dieser Auftrag WebM ist
         Job(String id, File dir, HlsJournal journal) { this.id = id; this.dir = dir; this.journal = journal; }
         boolean userCancelled() { synchronized (this) { return journal.cancelRequested; } }
     }
@@ -568,7 +582,7 @@ public final class DashEngine implements ControlCommands.DashControl {
         HlsJournal.State state = HlsJournal.State.FAILED;
         String reason = "network";
         Object saved = null;
-        File out = new File(job.dir, "out.mp4.part");
+        File out = new File(job.dir, "out.part");
         DownloadStore.Target target = null;
         try {
             if (!store.writable()) throw new Stop(HlsJournal.State.FAILED, "storage_permission");
@@ -598,8 +612,10 @@ public final class DashEngine implements ControlCommands.DashControl {
             job.done.set(0);
             fetchAll(job, inits, c.estimate);
             checkStop(job);
-            Fmp4Inspect.Info vInfo = inspectInit(job, 'v', "video", c.video.rep.codecs);
-            Fmp4Inspect.Info aInfo = inspectInit(job, 'a', "audio", c.audio.rep.codecs);
+            Object vInfo = inspectInit(job, 'v', "video", c.video.rep.codecs, c.webm);
+            Object aInfo = inspectInit(job, 'a', "audio", c.audio.rep.codecs, c.webm);
+            job.webmVideo = c.webm ? (Webm.Track) vInfo : null;
+            job.webmAudio = c.webm ? (Webm.Track) aInfo : null;
             // 2. alle Stücke (jedes vor der Aufnahme ins Journal geprüft)
             List<Object[]> segs = new ArrayList<>();
             for (int i = 1; i < vRes.size(); i++) segs.add(new Object[] {'v', i, vRes.get(i)});
@@ -610,9 +626,20 @@ public final class DashEngine implements ControlCommands.DashControl {
             phase(job, Phase.MUX);
             List<File> vFiles = files(job, 'v', vRes.size()), aFiles = files(job, 'a', aRes.size());
             // 3. Vollständigkeit: tatsächliche Dauer je Spur aus den Stücken gegen den Plan (vor dem Zusammenbau)
-            double vActual = mediaSeconds(vFiles, vInfo), aActual = mediaSeconds(aFiles, aInfo);
-            checkDuration(job, 'v', vActual, c.video);
-            checkDuration(job, 'a', aActual, c.audio);
+            double vActual, aActual, tolerance = DURATION_TOLERANCE_SECONDS;
+            if (c.webm) {
+                vActual = webmSpan(job, 'v', vFiles, job.webmVideo, c.video);
+                aActual = webmSpan(job, 'a', aFiles, job.webmAudio, c.audio);
+                // Die Datei übernimmt die Blockzeiten beider Spuren; ein Player zöge je Spur deren PTO ab – ungleich wäre der Ton versetzt
+                if (Math.abs(pto(c.video) - pto(c.audio)) > SYNC_TOLERANCE_SECONDS) throw new Stop(HlsJournal.State.FAILED, "media_duration");
+            } else {
+                vActual = mediaSeconds(vFiles, (Fmp4Inspect.Info) vInfo); aActual = mediaSeconds(aFiles, (Fmp4Inspect.Info) aInfo);
+                checkDuration(job, 'v', vActual, c.video);
+                checkDuration(job, 'a', aActual, c.audio);
+                // geglättete Rundungsfugen: die Summe der Probendauern weicht um genau diese Zeit von der Spanne der Ausgabe ab
+                tolerance += Math.max(c.video.jointSeconds(), c.audio.jointSeconds());
+            }
+            HlsRemux mux = c.webm ? webmRemux : remux;
             long media = 0;
             for (File f : vFiles) media += f.length();
             for (File f : aFiles) media += f.length();
@@ -624,13 +651,13 @@ public final class DashEngine implements ControlCommands.DashControl {
                 // E/A-Fehler beim Zusammenbau (z. B. abgeschnittene Probe trotz Prüfung) sind Formatfehler der Quelle,
                 // keine Netzstörung: fehlgeschlagen statt automatisch wiederholt
                 try {
-                    r = remux.remux(new HlsRemux.Input(vFiles, aFiles, true, maxSamples), out, () -> stopWanted(job));
+                    r = mux.remux(new HlsRemux.Input(vFiles, aFiles, !c.webm, c.webm ? WEBM_SAMPLES : maxSamples), out, () -> stopWanted(job));
                     checkStop(job);
                     phase(job, Phase.VERIFY);
                     // Ausgabe = tatsächliche Stückdauer ± 1 s, ohne Spielraum für Medien außerhalb der Periode: der Remuxer
                     // kennt keine Periode und schneidet nichts ab (er schreibt jede Probe der übergebenen Stücke, verify
                     // verlangt dieselbe Probenzahl) – angeschnittene Stücke erscheinen vollständig in der Ausgabe
-                    remux.verify(out, r, vActual, aActual, DURATION_TOLERANCE_SECONDS, () -> stopWanted(job));
+                    mux.verify(out, r, vActual, aActual, tolerance, () -> stopWanted(job));
                 } catch (IOException e) {
                     job.cause = e.toString();
                     checkStop(job);
@@ -645,7 +672,7 @@ public final class DashEngine implements ControlCommands.DashControl {
             phase(job, Phase.SAVE);
             long total = out.length();
             if (free() < total + SPACE_RESERVE_BYTES / 4) throw new Stop(HlsJournal.State.FAILED, "no_space");
-            try { target = store.create(DirectDownloads.fileName(job.journal.title), "video/mp4"); }
+            try { target = store.create(DirectDownloads.fileName(job.journal.title, c.webm ? "webm" : "mp4"), c.webm ? "video/webm" : "video/mp4"); }
             catch (IOException e) { job.cause = e.toString(); throw new Stop(HlsJournal.State.FAILED, "storage"); }
             synchronized (job) {
                 job.journal.state = HlsJournal.State.PUBLISHING;
@@ -738,7 +765,8 @@ public final class DashEngine implements ControlCommands.DashControl {
      */
     private void checkDuration(Job job, char track, double actual, DashPlan.Track t) throws Stop {
         double planned = t.seconds().doubleValue();
-        if (actual < planned - DURATION_TOLERANCE_SECONDS || actual > planned + outsidePeriod(t) + DURATION_TOLERANCE_SECONDS) {
+        double joints = t.jointSeconds();
+        if (actual < planned - joints - DURATION_TOLERANCE_SECONDS || actual > planned + joints + outsidePeriod(t) + DURATION_TOLERANCE_SECONDS) {
             synchronized (job) { job.failAt = track == 'v' ? "video_segment" : "audio_segment"; job.failIndex = -1; }
             throw new Stop(HlsJournal.State.FAILED, "media_duration");
         }
@@ -786,9 +814,34 @@ public final class DashEngine implements ControlCommands.DashControl {
         return l;
     }
 
-    private Fmp4Inspect.Info inspectInit(Job job, char track, String kind, String codecs) throws Exception {
+    /**
+     * WebM: Dauer der Spur in Sekunden. Jedes Stück muss dort liegen, wo es das MPD nennt (± 1 s, bezogen auf
+     * das erste) – fehlende, vertauschte oder zu kurze Stücke fallen so an ihrer Stelle auf, nicht erst in der Summe.
+     */
+    private double webmSpan(Job job, char track, List<File> files, Webm.Track info, DashPlan.Track t) throws Stop, IOException {
+        double offset = 0, first = 0, end = 0;
+        for (int i = 1; i < files.size(); i++) {
+            Webm.Span s;
+            try { s = Webm.segment(files.get(i), info); }
+            catch (DashException e) { throw new Stop(HlsJournal.State.FAILED, e.reason); }
+            DashPlan.Segment p = t.segment(i - 1);
+            double from = (double) p.time / t.timescale(), to = from + (double) p.duration / t.timescale();
+            if (i == 1) { first = s.first / 1e9; offset = first - from; }
+            end = s.end / 1e9;
+            if (Math.abs(s.first / 1e9 - offset - from) > DURATION_TOLERANCE_SECONDS || Math.abs(end - offset - to) > DURATION_TOLERANCE_SECONDS) {
+                synchronized (job) { job.failAt = track == 'v' ? "video_segment" : "audio_segment"; job.failIndex = i - 1; }
+                throw new Stop(HlsJournal.State.FAILED, "media_duration");
+            }
+        }
+        return end - first;
+    }
+
+    /** presentationTimeOffset in Sekunden. */
+    private static double pto(DashPlan.Track t) { return t.rep.pto == null ? 0 : (double) t.rep.pto / t.timescale(); }
+
+    private Object inspectInit(Job job, char track, String kind, String codecs, boolean webm) throws Exception {
         File f = new File(job.dir, track + "0.seg");
-        try { return Fmp4Inspect.init(f, kind, codecs); }
+        try { return webm ? Webm.init(f, kind, codecs) : Fmp4Inspect.init(f, kind, codecs); }
         catch (DashException e) { throw new Stop(HlsJournal.State.FAILED, e.reason); }
     }
 
@@ -863,7 +916,8 @@ public final class DashEngine implements ControlCommands.DashControl {
         }
         // Stücke vor der Aufnahme ins Journal prüfen (Init prüft der Aufrufer zusammen mit dem MPD-Codec)
         if (index > 0) {
-            try { Fmp4Inspect.segment(part); }
+            Webm.Track webm = track == 'v' ? job.webmVideo : job.webmAudio;
+            try { if (webm != null) Webm.segment(part, webm); else Fmp4Inspect.segment(part); }
             catch (DashException e) { part.delete(); throw new Stop(HlsJournal.State.FAILED, e.reason); }
         }
         hooks.at("segment-fetched");

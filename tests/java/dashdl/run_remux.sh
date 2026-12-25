@@ -60,3 +60,12 @@ javac -nowarn -proc:none -d "$WORK/c" -cp "$ANDROID$CP" "$SRC"/hlsmux/*.java "$S
   "$ROOT/tests/java/dl/de/evp/helfer/net/LocalTestClients.java" "$HERE"/remux/de/evp/helfer/dashdl/*.java
 java -Xmx${HLSMUX_XMX:-192m} -cp "$WORK/shim:$WORK/c$CP:$ANDROID" de.evp.helfer.dashdl.TestDashRemux "$FX" "$WORK/out" "$ROOT/poc/p4a-hls/tools/analyze.py"
 java -Xmx${HLSMUX_XMX:-192m} -cp "$WORK/shim:$WORK/c$CP:$ANDROID" de.evp.helfer.dashdl.TestDashEndToEnd "$FX" "$WORK/e2e" "$ROOT/poc/p4a-hls/tools/analyze.py"
+# WebM (VP9 + Opus): zweite Meinung – Media3s MatroskaExtractor und ffmpeg lesen die Ausgabe des Helfers
+java -Xmx${HLSMUX_XMX:-192m} -cp "$WORK/shim:$WORK/c$CP:$ANDROID" de.evp.helfer.dashdl.TestWebmMedia3 "$FX" "$WORK/out.webm"
+frames() { ffmpeg -v error -i "$1" -map "0:$2" -fps_mode passthrough -f framemd5 - | grep -v '^#' | awk -F, '{print $NF}'; }
+( cd "$FX/webm" && cat init-1.webm chunk-1-{7,4011,8015,12019,16023}.webm > "$WORK/rv.webm" && cat init-2.webm chunk-2-{0,4001,8001,12001,16001}.webm > "$WORK/ra.webm" )
+for t in v a; do
+  frames "$WORK/r$t.webm" "$t:0" > "$WORK/$t.want"; frames "$WORK/out.webm" "$t:0" > "$WORK/$t.got"
+  if [ -s "$WORK/$t.want" ] && cmp -s "$WORK/$t.want" "$WORK/$t.got"; then echo "PASS ffmpeg: Spur $t dekodiert bildgenau wie die Stücke ($(wc -l < "$WORK/$t.got"))"
+  else echo "FAIL ffmpeg: Spur $t weicht ab"; exit 1; fi
+done

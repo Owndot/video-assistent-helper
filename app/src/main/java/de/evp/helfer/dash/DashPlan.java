@@ -39,12 +39,16 @@ public final class DashPlan {
         public String initUrl() { return rep.initUrl; }
         public long timescale() { return rep.timescale == null ? 1 : rep.timescale; }
         public BigDecimal seconds() { return rep.covered; }
+        /** Summe der geglätteten Rundungsfugen in Sekunden (0: exakt durchgehende Zeitleiste). */
+        public double jointSeconds() { return (double) rep.jointTicks / timescale(); }
         public String lang() { return set.lang; }
     }
 
     public static final class Option {
         public final Track video, audio;          // audio null: das MPD hat keinen Ton
         public final long estimatedBytes;
+        /** Ausgabe als WebM (VP9 + Opus) statt MP4 (H.264 + AAC). */
+        public boolean webm() { return DashProfile.family(video.rep) == DashProfile.Family.WEBM; }
         Option(Track video, Track audio, long estimatedBytes) { this.video = video; this.audio = audio; this.estimatedBytes = estimatedBytes; }
 
         public String describe() {
@@ -79,7 +83,11 @@ public final class DashPlan {
         List<Option> options = new ArrayList<>();
         for (Track vt : video) {
             if (audio.isEmpty()) { Option o = option(vt, null, dur); if (o != null) options.add(o); continue; }
-            for (Track at : audio) { Option o = option(vt, at, dur); if (o != null) options.add(o); }
+            for (Track at : audio) {
+                if (DashProfile.family(vt.rep) != DashProfile.family(at.rep)) continue;   // nie MP4- und WebM-Spuren mischen
+                Option o = option(vt, at, dur);
+                if (o != null) options.add(o);
+            }
         }
         if (options.isEmpty()) throw new DashException("size-limit");
         return new DashPlan(m, video, audio, options, dur);

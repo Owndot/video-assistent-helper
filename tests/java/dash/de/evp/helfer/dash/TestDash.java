@@ -344,6 +344,14 @@ public final class TestDash {
             a.excluded + " " + a.count);
         check("Lücke in der Zeitleiste → Darstellung ausgeschlossen (timeline-gap)", excl(tl("<S t=\"0\" d=\"4000\" r=\"6\"/><S t=\"30000\" d=\"4000\" r=\"6\"/>", ""), "v").equals("timeline-gap"), "");
         check("Überlappung → timeline-overlap", excl(tl("<S t=\"0\" d=\"4000\" r=\"6\"/><S t=\"27000\" d=\"4000\" r=\"7\"/>", ""), "v").equals("timeline-overlap"), "");
+        // Rundungsfugen: ausdrücklicher Beginn und Summe der Dauern weichen um höchstens ⌊timescale/15⌋ ab (hier timescale 1000 → 66)
+        DashManifest jm = DashManifest.parse(tl("<S t=\"0\" d=\"4001\" r=\"2\"/><S t=\"12000\" d=\"4001\"/><S t=\"15990\" d=\"4000\"/><S d=\"40010\"/>", "").getBytes(StandardCharsets.UTF_8), DOC);
+        DashManifest.Representation j = rep(jm, "v");
+        check("Rundungsfugen: Beginn wie genannt, das vorige Stück endet dort; Zahl und Summe der Abweichungen (3 ms + 11 ms)",
+            j.excluded == null && j.count == 6 && j.segment(0).duration == 4001 && j.segment(1).time == 4001 && j.segment(1).duration == 4001 && j.segment(2).time == 8002 && j.segment(2).duration == 3998
+                && j.segment(3).time == 12000 && j.segment(3).duration == 3990 && j.segment(4).time == 15990 && j.segment(5).time == 19990 && j.joints == 2 && j.jointTicks == 14 && j.covered.compareTo(new BigDecimal("60")) == 0,
+            j.excluded + " n=" + j.count + " joints=" + j.joints + "/" + j.jointTicks + " " + j.covered);
+        check("Rundungsfugen: eine exakte Zeitleiste hat keine", v.joints == 0 && v.jointTicks == 0, v.joints);
         check("r=−1 bis zum nächsten S, das nicht glatt aufgeht → timeline-repeat", excl(tl("<S t=\"0\" d=\"4000\" r=\"-1\"/><S t=\"10000\" d=\"50000\"/>", ""), "v").equals("timeline-repeat"), "");
         check("r=−1 vor einem S ohne t → timeline-repeat", excl(tl("<S t=\"0\" d=\"4000\" r=\"-1\"/><S d=\"4000\"/>", ""), "v").equals("timeline-repeat"), "");
         check("r=−1 am Ende bei unbekannter Periodendauer → duration-unknown",
@@ -413,7 +421,12 @@ public final class TestDash {
             profile(GOOD.replace("codecs=\"mp4a.40.2\"", "codecs=\"ec-3\"")).equals("dash-codec"), profile(GOOD.replace("codecs=\"mp4a.40.2\"", "codecs=\"ec-3\"")));
         check("Profil: nur Ton (kein Video) → dash-no-video", profile(mpd(ASET + TPL + AREP + "</AdaptationSet>")).equals("dash-no-video"), "");
         check("Profil: nur Video ohne Ton-Set → ok (eine Option ohne Ton)", profile(mpd(VSET + TPL + VREP + "</AdaptationSet>")).equals("ok"), "");
-        check("Profil: WebM-Container → dash-codec (container)", profile(GOOD.replace("video/mp4", "video/webm").replace("avc1.64001f", "vp9")).equals("dash-codec"), "");
+        check("Profil: WebM-Container → dash-codec (container)", profile(GOOD.replace("video/mp4", "video/webm")).equals("dash-codec"), "");
+        String webm = GOOD.replace("video/mp4", "video/webm").replace("audio/mp4", "audio/webm").replace("avc1.64001f", "vp09.00.31.08").replace("mp4a.40.2", "Opus");
+        check("Profil: WebM mit VP9 und Opus → angenommen (Groß-/Kleinschreibung von opus egal)", "null".equals(String.valueOf(profile(webm))) || "ok".equals(profile(webm)), profile(webm));
+        check("Profil: WebM mit VP9, Ton AAC in MP4 → dash-codec (kein gemeinsamer Behälter)", profile(webm.replace("audio/webm", "audio/mp4").replace("Opus", "mp4a.40.2")).equals("dash-codec"), "");
+        check("Profil: VP9 Profil 1/3, VP8, AV1 in WebM → dash-codec", profile(webm.replace("vp09.00.31.08", "vp09.01.31.08")).equals("dash-codec") && profile(webm.replace("vp09.00.31.08", "vp8")).equals("dash-codec")
+            && profile(webm.replace("vp09.00.31.08", "av01.0.04M.08")).equals("dash-codec"), "");
         check("Profil: HEVC → dash-codec", profile(GOOD.replace("avc1.64001f", "hvc1.1.6.L93.B0")).equals("dash-codec"), "");
         check("Profil: unbekannte EssentialProperty am Video-Set schließt aus → dash-unsupported",
             profile(GOOD.replace(VSET, VSET + "<EssentialProperty schemeIdUri=\"urn:x:essential\"/>")).equals("dash-unsupported"), "");

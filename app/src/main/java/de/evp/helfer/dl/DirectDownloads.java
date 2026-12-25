@@ -741,9 +741,11 @@ public final class DirectDownloads implements ControlCommands.DownloadControl {
         return t.isEmpty() ? "Video" : t;
     }
 
-    public static String fileName(String title) {
+    public static String fileName(String title) { return fileName(title, "mp4"); }
+
+    public static String fileName(String title, String extension) {
         String t = title.replace('.', ' ').replace('/', ' ').trim();
-        return (t.isEmpty() ? "Video" : t) + ".mp4";
+        return (t.isEmpty() ? "Video" : t) + "." + extension;
     }
 
     // ------------------------------------------------------------------ Antworten (ohne URL)

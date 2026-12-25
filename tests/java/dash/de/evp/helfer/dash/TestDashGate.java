@@ -42,7 +42,7 @@ public final class TestDashGate {
         for (File f : g.listFiles()) if (f.getName().endsWith(".mpd")) files.add(f.getName());
         Set<String> named = new TreeSet<>();
         for (Map<String, String> r : rows) named.add(r.get("datei"));
-        check("dash-gate/1: " + rows.size() + " Vektoren über " + files.size() + " Fixtures, jede Fixture mindestens einmal", rows.size() == 109 && files.size() == 94 && named.equals(files), files);
+        check("dash-gate/1: " + rows.size() + " Vektoren über " + files.size() + " Fixtures, jede Fixture mindestens einmal", rows.size() == 126 && files.size() == 111 && named.equals(files), files);
         for (Map<String, String> r : rows) {
             byte[] body = Files.readAllBytes(new File(g, r.get("datei")).toPath());
             String sha = hex(MessageDigest.getInstance("SHA-256").digest(body));
@@ -77,7 +77,8 @@ public final class TestDashGate {
                         DashManifest.Representation rep = m.reps.get(x.getKey());
                         if (DashProfile.kindOf(m.sets.get(rep.set), rep.mimeType).equals(spur)) d.add(x.getValue());
                     }
-                    detail = String.join(",", d);
+                    // jede Darstellung für sich brauchbar, nur kein gemeinsamer Behälter: keine einzelne Spur blockiert
+                    if (d.isEmpty()) spur = "-"; else detail = String.join(",", d);
                 }
             }
             // Koordinator-Gründe: hier muss der Plan gelingen, die Ablehnung kommt erst bei den Optionen (dashplan)

@@ -7,6 +7,9 @@ here = os.path.dirname(os.path.abspath(__file__)); root = os.path.join(here, '..
 E = 'de/evp/helfer/dashdl/DashEngine.java'
 I = 'de/evp/helfer/dashdl/Fmp4Inspect.java'
 C = 'de/evp/helfer/ControlCommands.java'
+W = 'de/evp/helfer/dashdl/Webm.java'
+R = 'de/evp/helfer/dashdl/WebmRemux.java'
+P = 'de/evp/helfer/dash/DashPlan.java'
 M = [
     # Fingerabdruck und Sitzungsbindung
     (E, 'if (!src.fp.equals(fp)) return planFail("manifest_mismatch", phase);', ''),
@@ -20,8 +23,8 @@ M = [
     (E, 'if (p.audio.isEmpty()) throw new Stop(HlsJournal.State.FAILED, "dash_no_audio");', ''),
     (E, 'if (res > HlsPlan.MAX_PLAN_SEGMENTS + 2 || o.estimatedBytes > HlsPlan.MAX_MEDIA_BYTES) continue;', ''),
     # Prüfung der Ressourcen
-    (E, '            Fmp4Inspect.Info vInfo = inspectInit(job, \'v\', "video", c.video.rep.codecs);\n', '            Fmp4Inspect.Info vInfo = new Fmp4Inspect.Info(12800, 0);\n'),
-    (E, '            try { Fmp4Inspect.segment(part); }\n            catch (DashException e) { part.delete(); throw new Stop(HlsJournal.State.FAILED, e.reason); }', '            try { } catch (RuntimeException e) { }'),
+    (E, '            Object vInfo = inspectInit(job, \'v\', "video", c.video.rep.codecs, c.webm);\n', '            Object vInfo = c.webm ? inspectInit(job, \'v\', "video", c.video.rep.codecs, true) : new Fmp4Inspect.Info(12800, 0);\n'),
+    (E, 'else Fmp4Inspect.segment(part); }', '}'),
     # Wiederaufnahme, Journal, Veröffentlichung, Abbruch
     (E, 'try { ok = fetch.unchanged(url, known.length, known.etag); }', 'try { ok = true; }'),
     (E, '                job.journal.state = HlsJournal.State.PUBLISHING;\n', ''),
@@ -49,16 +52,16 @@ M = [
     (I, 'if (ch < 1 || ch > 7) throw new DashException("codec_mismatch");', ''),
     (I, 'if (r.read(5) != 5 || r.read(1) != 0) throw new DashException("codec_mismatch");', 'r.read(5); r.read(1);'),
     (I, 'while (r.left() > 0) if (r.read(1) != 0) throw new DashException("codec_mismatch");   // nur Füllbits 0', ''),
-    (E, 'if (!AAC_LC.equals(o.audio.rep.codecs.trim())) continue;', ''),
+    (E, 'if (!o.webm() && !AAC_LC.equals(o.audio.rep.codecs.trim())) continue;', ''),
     (E, 'if (out.isEmpty() && onlyHeAac) throw new Stop(HlsJournal.State.FAILED, "audio_codec");', ''),
     # Fix 1 (P1 Dauer): Vollständigkeit vor dem Zusammenbau, enge Ausgabeprüfung
-    (E, "            checkDuration(job, 'v', vActual, c.video);\n", ''),
-    (E, "            checkDuration(job, 'a', aActual, c.audio);\n", ''),
-    (E, 'if (actual < planned - DURATION_TOLERANCE_SECONDS || ', 'if ('),
-    (E, ' || actual > planned + outsidePeriod(t) + DURATION_TOLERANCE_SECONDS) {', ') {'),
-    (E, 'remux.verify(out, r, vActual, aActual, DURATION_TOLERANCE_SECONDS, ', 'remux.verify(out, r, vActual, aActual, Math.max(1.0, 4.0), '),
+    (E, "                checkDuration(job, 'v', vActual, c.video);\n", ''),
+    (E, "                checkDuration(job, 'a', aActual, c.audio);\n", ''),
+    (E, 'if (actual < planned - joints - DURATION_TOLERANCE_SECONDS || ', 'if ('),
+    (E, ' || actual > planned + joints + outsidePeriod(t) + DURATION_TOLERANCE_SECONDS) {', ') {'),
+    (E, 'mux.verify(out, r, vActual, aActual, tolerance, ', 'mux.verify(out, r, vActual, aActual, Math.max(1.0, 4.0), '),
     # Fix 2: kein Periodenanteil als Ausgabetoleranz
-    (E, 'remux.verify(out, r, vActual, aActual, DURATION_TOLERANCE_SECONDS, ', 'remux.verify(out, r, vActual, aActual, DURATION_TOLERANCE_SECONDS + Math.max(outsidePeriod(c.video), outsidePeriod(c.audio)), '),
+    (E, 'mux.verify(out, r, vActual, aActual, tolerance, ', 'mux.verify(out, r, vActual, aActual, tolerance + Math.max(outsidePeriod(c.video), outsidePeriod(c.audio)), '),
     (I, 'if (count > 0 && def == 0) throw new DashException("segment_timing");', ''),
     (I, 'long def = (flags & 0x08) != 0 ? f.readInt() & 0xffffffffL : init.defaultDuration;', 'long def = init.defaultDuration;'),
     # Kanalbefehle
@@ -78,7 +81,37 @@ M = [
     (C, ' || (v2 != (alt != null))) throw new IllegalArgumentException("dash fields");', ') throw new IllegalArgumentException("dash fields");'),
     (C, 'if (!alt.matches("[mpsr0-9:;]+")) throw new IllegalArgumentException("alt");', ''),
     # S4b-8: Fähigkeit urlq
-    (C, '\\"alt\\":1,\\"urlq\\":1}}";', '\\"alt\\":1}}";'),
+    (C, '\\"alt\\":1,\\"urlq\\":1,\\"joint\\":1}}";', '\\"alt\\":1,\\"joint\\":1}}";'),
+    # WebM (VP9 + Opus): Fähigkeit, Paarung, Leser
+    (C, ',\\"urlq\\":1,\\"joint\\":1}}";', ',\\"urlq\\":1}}";'),
+    (C, '\\"fmp4-avc-aac\\",\\"webm-vp9-opus\\"],\\"fp\\"', '\\"fmp4-avc-aac\\"],\\"fp\\"'),
+    (P, 'if (DashProfile.family(vt.rep) != DashProfile.family(at.rep)) continue;', ''),
+    (W, 'case ID_ENCODINGS: throw bad("encrypted");', 'case ID_ENCODINGS: break;'),
+    (W, 'else if (e.id == ID_ENCRYPTED) throw bad("encrypted");', 'else if (e.id == ID_ENCRYPTED) { }'),
+    (W, 'if ((x >> 6) != 2 || ', 'if ('),
+    (W, '(t.profile >= 0 && profile != t.profile)', 'false'),
+    (W, 'if ((flags & 0x06) != 0) throw bad("segment_box");', ''),
+    (W, '|| (n & 0x7f) != t.number', ''),
+    (W, 'else if (b.timeNs < s.last) throw bad("segment_timing");', ''),
+    (W, 'if (t != null) throw bad("init_track"); t = track(in, k, codecs);', 't = track(in, k, codecs);'),
+    (W, 'if (!"webm".equals(type)) throw bad("init_box");', ''),
+    (W, 'case 0x55EE: if (in.uint(e) != 0) throw bad("init_track"); break;', 'case 0x55EE: break;'),
+    (W, 'if (in.uint(e) != 0) throw bad("init_track"); }', '}'),
+    (W, 'if (v > limit - pos) throw bad("webm_structure");', ''),
+    (W, 'if (r.codecDelayNs < 0) r.codecDelayNs = Math.round(skip * 1e9 / 48000);', ''),
+    # WebM: Zusammenbau und seine Prüfung
+    (R, 'if (fresh ? ms < lastMs - JOINT_MS : ms < lastMs) throw new HlsException("webm-time");', ''),
+    (R, 'if (!track.video) continue;      // doppelter Ton an der Fuge', ''),
+    (R, 'v.baseNs = a.baseNs = Math.min(fv.timeNs, fa.timeNs);', 'v.baseNs = fv.timeNs; a.baseNs = fa.timeNs;'),
+    (R, 'if (!fv.key) throw new HlsException("no-keyframe");', ''),
+    (R, 'fixed(g, Webm.ID_DISCARD, b.discardNs, 8);', ''),
+    (R, 'if (cue) cues.add(new long[] {clusterMs, pos});', 'if (cue) cues.add(new long[] {clusterMs, 0});'),
+    (R, 'v.n != expected.videoSamples || ', ''),
+    # WebM: jedes Stück liegt dort, wo das MPD es nennt
+    (E, 'if (Math.abs(s.first / 1e9 - offset - from) > DURATION_TOLERANCE_SECONDS || Math.abs(end - offset - to) > DURATION_TOLERANCE_SECONDS) {', 'if (false) {'),
+    (E, 'if (Math.abs(pto(c.video) - pto(c.audio)) > SYNC_TOLERANCE_SECONDS) throw new Stop(HlsJournal.State.FAILED, "media_duration");', ''),
+    (E, 'if (webm != null) Webm.segment(part, webm); else', 'if (webm == null)'),
+    (E, 'c.webm ? "webm" : "mp4"), c.webm ? "video/webm" : "video/mp4")', '"mp4"), "video/mp4")'),
 ]
 sys.path.insert(0, os.path.join(here, '..'))
 import mutation_verdict as mv  # noqa: E402

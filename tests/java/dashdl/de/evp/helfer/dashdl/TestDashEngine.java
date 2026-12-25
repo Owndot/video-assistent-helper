@@ -531,11 +531,14 @@ public final class TestDashEngine {
             if (want.equals("ok")) ok &= !optionIds(res).isEmpty();
             // g08: angeboten werden nur die AAC-LC-Paare (HE-AAC speichert der Helfer nicht); b04 ohne v1-Auswahl: nur v0 × a0
             if (file.startsWith("g08")) ok &= optionIds(res).size() == 2 && !res.contains("mp4a.40.5");
+            // w02: je Behälter ein Paar, nie gemischt; w08: 3 × 10 Paare, jedes mit den Nummern seiner Darstellungen eindeutig
+            if (file.startsWith("w02")) ok &= optionIds(res).size() == 2 && res.contains("\"video\":\"avc1.4d400c\",\"audio\":\"mp4a.40.2\"") && res.contains("\"video\":\"vp09.00.31.08\",\"audio\":\"opus\"");
+            if (file.startsWith("w08")) ok &= optionIds(res).size() == 30 && res.contains("\"vr\":0,\"ar\":3") && res.contains("\"vr\":2,\"ar\":12");
             if (file.startsWith("b04") && "r2:0".equals(alt)) ok &= optionIds(res).size() == 1 && res.contains("\"height\":180");
             check("dashplan dash-gate/1 " + file + (alt == null ? "" : " [alt " + alt + "]") + (v.get("dok").equals("-") ? "" : " " + (v.get("dok").length() < 40 ? v.get("dok") : v.get("dok").substring(0, 36) + "…")) + " → " + want, ok, res);
             n++;
         }
-        check("dashplan dash-gate/1: alle 109 Vektoren geprüft", n == 109, n);
+        check("dashplan dash-gate/1: alle 126 Vektoren geprüft", n == 126, n);
         s.mpdText = null;
     }
 
@@ -917,8 +920,8 @@ public final class TestDashEngine {
         check("Kanal: eine Kennung gehört genau einer Art (HLS-Kennung startet kein DASH und umgekehrt) → id_in_use",
             inUse.contains("id_in_use") && fresh.calls.isEmpty() && inUse2.contains("id_in_use"), inUse + " " + inUse2);
         String status = ControlCommands.statusJson("1.0", true, true, 3, 15, 0.5f, Boolean.FALSE, true);
-        check("Status: Fähigkeit dashdl {v:1, fmp4-avc-aac, kadri-dash-fp/1, ctx, alt (S4b-6), urlq (S4b-8)}; ohne DASH unverändert",
-            status.contains("\"dashdl\":{\"v\":1,\"profiles\":[\"fmp4-avc-aac\"],\"fp\":\"kadri-dash-fp/1\",\"ctx\":1,\"alt\":1,\"urlq\":1}") && status.contains("\"hls\":{")
+        check("Status: Fähigkeit dashdl {v:1, fmp4-avc-aac, kadri-dash-fp/1, ctx, alt (S4b-6), urlq (S4b-8), WebM-Profil und joint}; ohne DASH unverändert",
+            status.contains("\"dashdl\":{\"v\":1,\"profiles\":[\"fmp4-avc-aac\",\"webm-vp9-opus\"],\"fp\":\"kadri-dash-fp/1\",\"ctx\":1,\"alt\":1,\"urlq\":1,\"joint\":1}") && status.contains("\"hls\":{")
                 && ControlCommands.statusJson("1.0", true, true, 3, 15, 0.5f, Boolean.FALSE, false).equals(ControlCommands.statusJson("1.0", true, true, 3, 15, 0.5f, Boolean.FALSE)), status);
     }
 

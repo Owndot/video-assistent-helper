@@ -9,7 +9,8 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
- * S3a: das S3-Profil „unverschlüsseltes, statisches DASH-VOD, eine Periode, fMP4 mit H.264/AAC“. Entscheidet, ob ein
+ * S3a: das S3-Profil „unverschlüsseltes, statisches DASH-VOD, eine Periode, fMP4 mit H.264/AAC“ und – zweites Paar –
+ * „WebM mit VP9/Opus“ ({@link Family}). Ein Paar wird nie gemischt (kein H.264 mit Opus, kein VP9 mit AAC). Entscheidet, ob ein
  * gelesenes MPD überhaupt einen Plan bekommt und welche Darstellungen als Spuren in Frage kommen. Fail-closed: ein
  * Merkmal, das das Ergebnis verändern könnte und hier nicht verstanden wird, schließt aus – nie still ignorieren.
  *
@@ -23,6 +24,18 @@ import java.util.regex.Pattern;
 public final class DashProfile {
     private static final Pattern AVC = Pattern.compile("(avc1|avc3)\\.[0-9A-Fa-f]{6}");
     private static final Pattern AAC = Pattern.compile("mp4a\\.40\\.(2|5|29)");
+    /** "vp9" (ohne Einzelheiten, ältere Packager) oder vp09.PP.LL.DD…; Profil 0 und 2 (4:2:0, 8 bzw. 10/12 Bit). */
+    private static final Pattern VP9 = Pattern.compile("vp9|vp09\\.0[02]\\.[0-9]{2}\\.(08|10|12)(\\.[0-9]{2}){0,5}");
+    private static final Pattern OPUS = Pattern.compile("opus", Pattern.CASE_INSENSITIVE);
+
+    /** Behälter und Codecs einer Spur – nur Spuren derselben Familie kommen in eine Datei. */
+    public enum Family { MP4, WEBM }
+
+    /** Familie einer angenommenen Darstellung (Verdict.video/audio). */
+    public static Family family(DashManifest.Representation r) {
+        String mime = r.mimeType == null ? "" : r.mimeType.trim().toLowerCase(Locale.ROOT);
+        return mime.endsWith("/webm") ? Family.WEBM : Family.MP4;
+    }
 
     public static final class Verdict {
         public final boolean ok;
@@ -79,7 +92,14 @@ public final class DashProfile {
         if (video.isEmpty()) return new Verdict(category(videoWhy), video, audio, ex);
         // Ton vorhanden, aber keiner nutzbar: nicht still ohne Ton anbieten
         if (anyAudio && audio.isEmpty()) return new Verdict(category(audioWhy), video, audio, ex);
+        // Bild und Ton nur in verschiedenen Behältern (z. B. VP9/WebM mit AAC/MP4): kein gemeinsames Paar
+        if (anyAudio && !paired(video, audio)) return new Verdict("dash-codec", video, audio, ex);
         return new Verdict(null, video, audio, ex);
+    }
+
+    private static boolean paired(List<DashManifest.Representation> video, List<DashManifest.Representation> audio) {
+        for (DashManifest.Representation v : video) for (DashManifest.Representation a : audio) if (family(v) == family(a)) return true;
+        return false;
     }
 
     private static String why(DashManifest m, DashManifest.AdaptationSet a, DashManifest.Representation r, String kind) {
@@ -93,11 +113,11 @@ public final class DashProfile {
         String codecs = r.codecs == null ? "" : r.codecs.trim();
         if (codecs.contains(",")) return "muxed";
         if (kind.equals("video")) {
-            if (!mime.equals("video/mp4")) return "container";
-            if (!AVC.matcher(codecs).matches()) return "codec";
+            if (!mime.equals("video/mp4") && !mime.equals("video/webm")) return "container";
+            if (!(mime.equals("video/webm") ? VP9 : AVC).matcher(codecs).matches()) return "codec";
         } else {
-            if (!mime.equals("audio/mp4")) return "container";
-            if (!AAC.matcher(codecs).matches()) return "codec";
+            if (!mime.equals("audio/mp4") && !mime.equals("audio/webm")) return "container";
+            if (!(mime.equals("audio/webm") ? OPUS : AAC).matcher(codecs).matches()) return "codec";
         }
         if (r.bandwidth <= 0) return "bandwidth";
         if (r.initUrl == null) return "init-missing";

@@ -26,3 +26,5 @@ javac -Xlint:all,-serial,-options -Werror -d "$WORK/c" -cp "$CP" $(ls "$SRC"/net
   "$SRC"/dl/*.java "$SRC"/ControlCommands.java "$SRC"/dash/*.java "$SRC"/dashdl/*.java \
   "$ROOT/tests/java/dl/de/evp/helfer/net/LocalTestClients.java" "$HERE"/de/evp/helfer/dashdl/*.java
 java -Xmx96m -Ddash.gate="$ROOT/tests/java/dash/fixtures/gate" -cp "$WORK/c:$CP" de.evp.helfer.dashdl.TestDashEngine "$FX" "$WORK/run"
+# WebM mit VP9 + Opus: Leser, echter Zusammenbau, ganzer Auftrag (WEBM_OUT: Ausgabe für run_webm.sh behalten)
+java -Xmx96m -cp "$WORK/c:$CP" de.evp.helfer.dashdl.TestDashWebm "$FX" "$WORK/webm" ${WEBM_OUT:+"$WEBM_OUT"}

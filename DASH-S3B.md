@@ -131,6 +131,20 @@ Alle drei laufen mit echtem Media3 und `analyze.py` auf `done`. Gegenbeispiele (
 
 `HlsRemux`, `Media3HlsRemuxer` und der HLS-Koordinator sind unverändert.
 
+## Nachtrag: WebM/VP9 + Opus speichern
+
+- `Webm` liest Init und Stücke streng (EBML-Größen, genau eine Spur, erwarteter Codec, kein `ContentEncodings`, kein Lacing,
+  Zeiten nicht rückwärts). Jedes Stück wird sofort nach dem Laden geprüft, danach startet kein weiteres mehr.
+- `WebmRemux` kopiert die Blöcke unverändert in eine Datei mit einer gemeinsamen Zeitachse, `Cues` und `Duration`. Danach liest
+  es die fertige Datei erneut und vergleicht Blockzahl, Vollbilder und Länge. Erst dann wird sie als `.webm` (`video/webm`)
+  veröffentlicht.
+- Bild und Ton mit mehr als 0,2 s Versatz der Zeitachsen werden abgelehnt (`media_duration`), nie versetzt gespeichert.
+- Optionen nennen `container`, `vr` und `ar` (Nummern der Darstellungen im MPD). So bleiben Tonspuren ohne Sprachangabe und mit
+  gleicher Bitrate unterscheidbar.
+- Prüfung: `tests/java/dashdl/run.sh` (`TestDashWebm`) und `run_remux.sh` (Media3 liest die Ausgabe, ffmpeg dekodiert alle Bilder
+  und Töne identisch zu den Eingangsstücken).
+- **Keine Produktfreigabe.** Kadri bietet DASH-Downloads weiterhin nicht an (Sperre P0-A). Der Helfer kann das Format nur.
+
 ## 9. Offen für S3c (nicht Teil von S3b)
 
 - Kadri: Fingerabdruck übergeben, `dashplan`/`dashstart` anbieten, Optionsauswahl, Statusanzeige.

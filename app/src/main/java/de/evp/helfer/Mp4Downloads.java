@@ -559,7 +559,9 @@ final class Mp4Downloads implements DownloadStore, DirectDownloads.Listener {
                 .setContentText(Tr.t("Gespeichert in Download/", "Saved in Download/") + Downloads.FOLDER
                     + (size > 0 ? " · " + de.evp.helfer.dl.Progress.size(size, Tr.de()) : ""));   // exakt die gespeicherte Datei
             if (saved instanceof Uri && "content".equals(((Uri) saved).getScheme())) {
-                Intent open = new Intent(Intent.ACTION_VIEW).setDataAndType((Uri) saved, "video/mp4")
+                String type = null;      // MP4 oder WebM – so, wie die Datei abgelegt wurde
+                try { type = app.getContentResolver().getType((Uri) saved); } catch (RuntimeException ignored) { /* Standard unten */ }
+                Intent open = new Intent(Intent.ACTION_VIEW).setDataAndType((Uri) saved, type == null ? "video/mp4" : type)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
                 b.setContentIntent(PendingIntent.getActivity(app, id.hashCode(), open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
             }
@@ -593,6 +595,7 @@ final class Mp4Downloads implements DownloadStore, DirectDownloads.Listener {
         if (reason.equals("http_403")) return Tr.t("Server lässt die App nicht zu", "the server does not admit the app");
         if (reason.equals("http_401")) return Tr.t("Anmeldung nötig", "sign-in required");
         if (reason.equals("not_mp4") || reason.equals("type")) return Tr.t("keine MP4-Datei", "not an MP4 file");
+        if (reason.equals("encrypted") || reason.equals("dash_protected")) return Tr.t("Video ist geschützt", "video is protected");
         if (reason.equals("too_large")) return Tr.t("Datei zu groß", "file too large");
         if (reason.startsWith("blocked_")) return Tr.t("Ziel nicht erlaubt", "target not allowed");
         if (reason.equals("storage")) return Tr.t("Speichern fehlgeschlagen", "saving failed");

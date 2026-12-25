@@ -32,4 +32,13 @@ mkdir -p "$OUT/long"
     -c:a aac -b:a 48k -ac 2 -ar 48000 -flags:a +bitexact -fflags +bitexact -map_metadata -1 \
     -f dash -seg_duration 2000 -use_template 1 -use_timeline 0 -adaptation_sets "id=0,streams=v id=1,streams=a" \
     -init_seg_name 'init-$RepresentationID$.m4s' -media_seg_name 'chunk-$RepresentationID$-$Number%05d$.m4s' manifest.mpd )
-( cd "$OUT" && ls avc > FILES.txt && ls num | sed 's|^|num/|' >> FILES.txt && ls long | sed 's|^|long/|' >> FILES.txt )
+# WebM mit VP9 + Opus (23,976 Bilder/s, zwei Größen, zwei Tonspuren, $Time$-Adressen; Bildzeiten in ganzen Millisekunden)
+mkdir -p "$OUT/webm"
+( cd "$OUT/webm" && ffmpeg -hide_banner -v error -y -f lavfi -i "testsrc2=size=640x268:rate=24000/1001,format=yuv420p" -f lavfi -i "$A" \
+    -f lavfi -i "sine=f=440:sample_rate=48000" -t 20 -map 0:v -map 0:v -map 1:a -map 2:a -filter:v:0 scale=320:134 \
+    -c:v libvpx-vp9 -b:v 250k -deadline realtime -cpu-used 8 -threads 1 -row-mt 0 -g 48 -keyint_min 48 -flags:v +bitexact \
+    -c:a libopus -b:a 48k -flags:a +bitexact -fflags +bitexact -map_metadata -1 \
+    -f dash -seg_duration 4 -use_template 1 -use_timeline 1 -dash_segment_type webm \
+    -adaptation_sets "id=0,streams=v id=1,streams=2 id=2,streams=3" \
+    -init_seg_name 'init-$RepresentationID$.webm' -media_seg_name 'chunk-$RepresentationID$-$Time$.webm' manifest.mpd )
+( cd "$OUT" && ls avc > FILES.txt && ls num | sed 's|^|num/|' >> FILES.txt && ls long | sed 's|^|long/|' >> FILES.txt && ls webm | sed 's|^|webm/|' >> FILES.txt )
