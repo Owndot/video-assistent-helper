@@ -23,6 +23,11 @@ import de.evp.helfer.net.RequestContext;
  * DASH (S3b, nur mit {@link DashControl}; ohne lehnt der Helfer ab wie ein alter Helfer):
  *   {"op":"dashplan","v":1,"url":"…","fp":"<64 hex>","bind":{…}[,"played":"0,3"][,"ref":"…"][,"ua":"…"]}
  *   {"op":"dashplan","v":2,…wie v1…,"alt":"m:1;s3:0"}   S4b-6: Auswahl unter mehreren BaseURL (de.evp.helfer.dash.BaseSelection)
+ *   {"op":"dashmpd","v":1,"mpd":"<64 hex>","part":N,"of":N,"data":"<Base64>"}   Manifesttext, den Kadri am laufenden Video belegt
+ *     hat (roh komprimiert, deflate), in Teilen ab 0; "mpd" ist seine SHA-256. Nur dieser Befehl darf bis {@link #MAX_PART_REQUEST}
+ *     Byte groß sein.
+ *   {"op":"dashplan","v":3,…wie v1…[,"alt":"…"],"mpd":"<64 hex>"}   mit diesem Text: der Helfer lädt das Manifest dann nicht selbst,
+ *     prüft es sonst genauso.
  *   {"op":"dashstart","v":1,"id":"<32 hex>","planId":"<32 hex>","option":"<24 hex>","bind":{…}[,"name":"…"]}
  * v:1 heißt Strukturfingerabdruck {@code kadri-dash-fp/1}; "played" (Hinweis, keine Evidenz): bis zu 8 Indizes der
  * Darstellungen mit beobachteten Stücken, durch Komma getrennt.
@@ -87,6 +92,12 @@ public final class ControlCommands {
         default String plan(byte[] peer, String bind, String url, String fp, int[] played, RequestContext context, String alt) {
             return alt == null ? plan(peer, bind, url, fp, played, context) : "{\"ok\":false,\"reason\":\"alt_unsupported\"}";
         }
+        /** dashmpd: ein Teil des Manifesttexts (roh deflate-komprimiert) mit der SHA-256 {@code mpd}; ohne Unterstützung abgelehnt. */
+        default String part(byte[] peer, String mpd, int part, int of, byte[] data) { return "{\"ok\":false,\"reason\":\"mpd_unsupported\"}"; }
+        /** dashplan v3: mit dem vorher übergebenen Text {@code mpd}. */
+        default String plan(byte[] peer, String bind, String url, String fp, int[] played, RequestContext context, String alt, String mpd) {
+            return mpd == null ? plan(peer, bind, url, fp, played, context, alt) : "{\"ok\":false,\"reason\":\"mpd_unsupported\"}";
+        }
         String start(byte[] peer, String bind, String id, String planId, String option, String name);
         boolean knows(String id);
         String status(String id);
@@ -95,6 +106,10 @@ public final class ControlCommands {
 
     public static final int MAX_REQUEST = 256;
     public static final int MAX_DOWNLOAD_REQUEST = 4096;
+    /** Nur dashmpd: eine Steuernachricht des Kanals fasst höchstens 16384 Byte (Kanalkern, MAX_CONTROL). */
+    public static final int MAX_PART_REQUEST = 15_500;
+    /** Ein Teil des Manifesttexts als Base64. */
+    public static final int MAX_PART_BASE64 = 15_200;
     public static final int MAX_URL = 2048;
     public static final int MAX_NAME = 120;
     /** S4b-6: Länge der Auswahl unter mehreren BaseURL in dashplan v2 ("alt"). */
@@ -128,7 +143,8 @@ public final class ControlCommands {
         catch (IllegalArgumentException invalid) { return REJECTED; }
         if (r.op.startsWith("dash")) {
             if (dash == null || downloads == null || peer == null) return REJECTED;
-            if (r.op.equals("dashplan")) return r.alt == null ? dash.plan(peer, r.bind, r.url, r.fp, r.played, r.context)
+            if (r.op.equals("dashmpd")) return dash.part(peer, r.mpd, r.part, r.of, r.data);
+            if (r.op.equals("dashplan")) return r.mpd != null ? dash.plan(peer, r.bind, r.url, r.fp, r.played, r.context, r.alt, r.mpd) : r.alt == null ? dash.plan(peer, r.bind, r.url, r.fp, r.played, r.context)
                 : dash.plan(peer, r.bind, r.url, r.fp, r.played, r.context, r.alt);
             if (dash.knows(r.id)) return dash.start(peer, r.bind, r.id, r.planId, r.option, r.name);
             if (!downloads.status(r.id).contains("\"state\":\"unknown\"") || (hls != null && hls.knows(r.id)))
@@ -193,8 +209,9 @@ public final class ControlCommands {
         if (!dash) return s;
         // S4b-6: "alt":1 – dashplan v2 mit Auswahl unter mehreren BaseURL (ältere Kadri-Versionen ignorieren das Feld);
         // Profil "webm-vp9-opus": VP9 + Opus aus WebM-Stücken wird WebM; "joint":1 – Rundungsfugen der Zeitleiste (≤ 1/15 s)
+        // "mpd":1 – dashmpd und dashplan v3 mit dem Manifesttext, den Kadri am Video belegt hat
         // S4b-8: "urlq":1 – Annex-I-Adressparameter (UrlQueryInfo, Minimalform) werden selbst gebildet und geprüft
-        return s.substring(0, s.length() - 1) + ",\"dashdl\":{\"v\":1,\"profiles\":[\"fmp4-avc-aac\",\"webm-vp9-opus\"],\"fp\":\"kadri-dash-fp/1\",\"ctx\":1,\"alt\":1,\"urlq\":1,\"joint\":1}}";
+        return s.substring(0, s.length() - 1) + ",\"dashdl\":{\"v\":1,\"profiles\":[\"fmp4-avc-aac\",\"webm-vp9-opus\"],\"fp\":\"kadri-dash-fp/1\",\"ctx\":1,\"alt\":1,\"urlq\":1,\"joint\":1,\"mpd\":1}}";
     }
 
     /**
@@ -223,7 +240,10 @@ public final class ControlCommands {
         String planId, option, bind;  // nur HLS/DASH
         String fp;                    // nur dashplan
         int[] played;                 // nur dashplan (Hinweis)
-        String alt;                   // nur dashplan v2 (S4b-6, BaseSelection-Form)
+        String alt;                   // nur dashplan v2 und v3 (S4b-6, BaseSelection-Form)
+        String mpd;                   // nur dashmpd und dashplan v3 (SHA-256 des Manifesttexts)
+        int part, of;                 // nur dashmpd
+        byte[] data;                  // nur dashmpd (Teil des Manifesttexts)
         RequestContext context = RequestContext.NONE;   // nur dlstart/hlsplan
         Request(String op, boolean hasValue, double value) { this(op, hasValue, value, null, null, null); }
         Request(String op, boolean hasValue, double value, String id, String url, String name) {
@@ -233,7 +253,7 @@ public final class ControlCommands {
 
     /** Strenge Prüfung; wirft IllegalArgumentException bei jeder Abweichung. */
     static Request parse(byte[] raw) {
-        if (raw == null || raw.length == 0 || raw.length > MAX_DOWNLOAD_REQUEST) throw new IllegalArgumentException("size");
+        if (raw == null || raw.length == 0 || raw.length > MAX_PART_REQUEST) throw new IllegalArgumentException("size");
         String s;
         try {
             s = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
@@ -241,8 +261,8 @@ public final class ControlCommands {
         } catch (CharacterCodingException e) { throw new IllegalArgumentException("utf-8"); }
         Parser p = new Parser(s);
         String op = null; boolean hasValue = false; double value = 0;
-        String id = null, url = null, name = null, planId = null, option = null, bind = null, ref = null, ua = null, fp = null, alt = null;
-        int[] played = null;
+        String id = null, url = null, name = null, planId = null, option = null, bind = null, ref = null, ua = null, fp = null, alt = null, mpd = null;
+        int[] played = null; byte[] data = null; long part = -1, of = -1;
         p.expect('{');
         boolean first = true;
         while (true) {
@@ -285,6 +305,18 @@ public final class ControlCommands {
                 if (alt != null) throw new IllegalArgumentException("duplicate alt");
                 alt = p.printable(MAX_ALT);   // (= de.evp.helfer.dash.BaseSelection.MAX_CHARS; Inhalt prüft BaseSelection)
                 if (!alt.matches("[mpsr0-9:;]+")) throw new IllegalArgumentException("alt");
+            } else if ("mpd".equals(key)) {
+                if (mpd != null) throw new IllegalArgumentException("duplicate mpd");
+                mpd = p.hex(64);
+            } else if ("data".equals(key)) {
+                if (data != null) throw new IllegalArgumentException("duplicate data");
+                data = p.base64(MAX_PART_BASE64);
+            } else if ("part".equals(key)) {
+                if (part >= 0) throw new IllegalArgumentException("duplicate part");
+                part = p.integer();
+            } else if ("of".equals(key)) {
+                if (of >= 0) throw new IllegalArgumentException("duplicate of");
+                of = p.integer();
             } else if ("played".equals(key)) {
                 if (played != null) throw new IllegalArgumentException("duplicate played");
                 played = p.indices(8);
@@ -297,27 +329,39 @@ public final class ControlCommands {
         p.ws();
         if (p.pos != s.length()) throw new IllegalArgumentException("trailing");
         if (op == null) throw new IllegalArgumentException("op missing");
+        if (raw.length > MAX_DOWNLOAD_REQUEST && !"dashmpd".equals(op)) throw new IllegalArgumentException("size");
         // Referer/User-Agent nur beim Anlegen eines Auftrags (dlstart, hlsplan); streng geprüft, sonst abgelehnt
         RequestContext context = RequestContext.NONE;
         if (ref != null || ua != null) {
             if (!"dlstart".equals(op) && !"hlsplan".equals(op) && !"dashplan".equals(op)) throw new IllegalArgumentException("context field");
             context = RequestContext.of(ref, ua);
         }
-        if ((fp != null || played != null || alt != null) && !"dashplan".equals(op)) throw new IllegalArgumentException("dash field");
+        if (op.equals("dashmpd")) {
+            // genau {op,v:1,mpd,part,of,data}; Reihenfolge, Anzahl und Gesamtgröße prüft der Empfänger (GivenTexts)
+            if (!hasValue || value != 1.0 || mpd == null || part < 0 || of < 1 || part >= of || data == null || id != null || url != null || name != null || planId != null
+                || option != null || bind != null || context != RequestContext.NONE || fp != null || played != null || alt != null) throw new IllegalArgumentException("mpd fields");
+            Request r = new Request(op, true, 1);
+            r.mpd = mpd; r.part = (int) part; r.of = (int) of; r.data = data;
+            return r;
+        }
+        if (part >= 0 || of >= 0 || data != null) throw new IllegalArgumentException("mpd field");
+        if ((fp != null || played != null || alt != null || mpd != null) && !"dashplan".equals(op)) throw new IllegalArgumentException("dash field");
         if (op.equals("dashplan") || op.equals("dashstart")) {
             // Versioniert: genau v:1 (Fingerabdruck kadri-dash-fp/1). dashplan {op,v,url,fp,bind[,played][,ref][,ua]};
             // dashstart {op,v,id,planId,option,bind[,name]}
             // S4b-6: dashplan v2 = v1 + "alt" (Pflicht); dashstart bleibt v1, die Auswahl gehört zum Plan
-            boolean v2 = hasValue && value == 2.0 && op.equals("dashplan");
-            if (!hasValue || (value != 1.0 && !v2) || bind == null || (v2 != (alt != null))) throw new IllegalArgumentException("dash fields");
+            // v3 = v1 + "mpd" (Pflicht), dazu "alt" wie bei v2, wenn es eine Auswahl gibt
+            boolean v2 = hasValue && value == 2.0 && op.equals("dashplan"), v3 = hasValue && value == 3.0 && op.equals("dashplan");
+            if (!hasValue || (value != 1.0 && !v2 && !v3) || bind == null || v3 != (mpd != null) || (!v3 && v2 != (alt != null))) throw new IllegalArgumentException("dash fields");
             Request r;
             if (op.equals("dashplan")) {
                 if (url == null || fp == null || id != null || name != null || planId != null || option != null) throw new IllegalArgumentException("dash fields");
-                r = new Request(op, true, v2 ? 2 : 1, null, url, null);
+                r = new Request(op, true, value, null, url, null);
                 r.context = context;
                 r.fp = fp;
                 r.played = played;
                 r.alt = alt;
+                r.mpd = mpd;
             } else {
                 if (url != null || id == null || planId == null || option == null) throw new IllegalArgumentException("dash fields");
                 if (raw.length > 1024) throw new IllegalArgumentException("size");
@@ -425,6 +469,15 @@ public final class ControlCommands {
                 for (int k = 0; k < i; k++) if (out[k] == out[i]) throw new IllegalArgumentException("indices");
             }
             return out;
+        }
+
+        /** Base64 (RFC 4648, mit Auffüllung, ohne Umbrüche), 1…max Zeichen → Bytes. */
+        byte[] base64(int max) {
+            expect('"');
+            int start = pos, end = s.indexOf('"', pos);
+            if (end <= start || end - start > max || (end - start) % 4 != 0) throw new IllegalArgumentException("base64 length");
+            pos = end + 1;
+            return java.util.Base64.getDecoder().decode(s.substring(start, end));   // fremde Zeichen: IllegalArgumentException
         }
 
         /** Genau {@code n} Kleinbuchstaben-Hexziffern (Plan- und Optionskennung des Helfers). */

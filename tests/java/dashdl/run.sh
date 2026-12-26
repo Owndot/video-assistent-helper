@@ -26,5 +26,9 @@ javac -Xlint:all,-serial,-options -Werror -d "$WORK/c" -cp "$CP" $(ls "$SRC"/net
   "$SRC"/dl/*.java "$SRC"/ControlCommands.java "$SRC"/dash/*.java "$SRC"/dashdl/*.java \
   "$ROOT/tests/java/dl/de/evp/helfer/net/LocalTestClients.java" "$HERE"/de/evp/helfer/dashdl/*.java
 java -Xmx96m -Ddash.gate="$ROOT/tests/java/dash/fixtures/gate" -cp "$WORK/c:$CP" de.evp.helfer.dashdl.TestDashEngine "$FX" "$WORK/run"
+# Mitgegebener Manifesttext (dashplan v3) und weitere Anfrageformen nach 403; Wegwerf-TLS-Identität nur für diesen Lauf (Netzschicht des Systems: nur HTTPS)
+keytool -genkeypair -storetype PKCS12 -keystore "$WORK/server.p12" -storepass throwaway -keypass throwaway -alias server \
+  -keyalg EC -groupname secp256r1 -validity 1 -dname "CN=dl.example" -ext "SAN=dns:dl.example" > /dev/null 2>&1
+java -Xmx96m -cp "$WORK/c:$CP" de.evp.helfer.dashdl.TestDashGiven "$FX" "$WORK/given" "$WORK/server.p12"
 # WebM mit VP9 + Opus: Leser, echter Zusammenbau, ganzer Auftrag (WEBM_OUT: Ausgabe für run_webm.sh behalten)
 java -Xmx96m -cp "$WORK/c:$CP" de.evp.helfer.dashdl.TestDashWebm "$FX" "$WORK/webm" ${WEBM_OUT:+"$WEBM_OUT"}

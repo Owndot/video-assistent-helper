@@ -58,13 +58,13 @@
 {"op":"dashplan","v":1,"url":"…","fp":"<64 hex>","bind":{…}[,"played":"0,3"][,"ref":"…"][,"ua":"…"]}
 → {"ok":true,"planId":"<32 hex>","expiresSec":600,"duration":…,"fp":"kadri-dash-fp/1",
    "options":[{"id":"<24 hex>","height":…,"width":…,"bandwidth":…,"video":"avc1.…","audio":"mp4a.40.2","lang":"…","played":true|false}]}
-→ {"ok":false,"reason":"<code>","diag":{"v":1,"phase":"mpd_fetch|mpd_parse|fingerprint|profile|options"}}
+→ {"ok":false,"reason":"<code>","diag":{"v":1,"phase":"mpd_fetch|mpd_given|mpd_parse|fingerprint|profile|options"}}
 
 {"op":"dashstart","v":1,"id":"<32 hex>","planId":"<32 hex>","option":"<24 hex>","bind":{…}[,"name":"…"]}
 → Status wie bei HLS, zusätzlich "kind":"dash"
 ```
 
-- `v` genau 1 (= `kadri-dash-fp/1`). `fp`/`played` nur bei `dashplan`; `played` ist nur ein Hinweis (≤ 8 Indizes 0…4095, ohne Wiederholung), nie Bindungsevidenz.
+- `v` genau 1 (= `kadri-dash-fp/1`), 2 mit `alt`, 3 mit `mpd` (`dashmpd`, Nachtrag „Manifesttext von Kadri“). `fp`/`played` nur bei `dashplan`; `played` ist nur ein Hinweis (≤ 8 Indizes 0…4095, ohne Wiederholung), nie Bindungsevidenz.
 - Eine Kennung gehört genau einer Art (MP4, HLS, DASH): Wiederverwendung über Arten hinweg → `id_in_use`. `dlstatus`/`dlcancel` gehen an die Art, die die Kennung kennt.
 - Fähigkeit im Status: `"dashdl":{"v":1,"profiles":["fmp4-avc-aac"],"fp":"kadri-dash-fp/1","ctx":1}`, nur wenn der Koordinator angebunden ist. Ohne Anbindung wird `dashplan`/`dashstart` abgelehnt wie bei einem alten Helfer. Das alte Feld `"dash":false` bleibt unverändert.
 - Gründe (Auswahl): `fingerprint_missing`, `manifest_mismatch`, `audio_codec`, `media_duration`, `segment_timing`, `plan_stale`, `option_unknown`, `plan_changed`, `dash_no_audio`, `segments_limit`, `size_limit`, `segment_size`, `encrypted`, `codec_mismatch`, `remux_io`, `no_space`, `storage`, `http_NNN`, `blocked_*`, `network`, `timeout`, `cancelled`, `busy`.
@@ -144,6 +144,38 @@ Alle drei laufen mit echtem Media3 und `analyze.py` auf `done`. Gegenbeispiele (
 - Prüfung: `tests/java/dashdl/run.sh` (`TestDashWebm`) und `run_remux.sh` (Media3 liest die Ausgabe, ffmpeg dekodiert alle Bilder
   und Töne identisch zu den Eingangsstücken).
 - **Keine Produktfreigabe.** Kadri bietet DASH-Downloads weiterhin nicht an (Sperre P0-A). Der Helfer kann das Format nur.
+
+## Nachtrag: Manifesttext von Kadri (dashplan v3)
+
+Viele Server liefern bei jedem Abruf ein anderes Manifest, zum Beispiel mit neuen Unterschriften in den Adressen. Der eigene Abruf
+des Helfers passte dann nie zum Fingerabdruck (`manifest_mismatch`), obwohl es dasselbe Video war.
+
+```
+{"op":"dashmpd","v":1,"mpd":"<64 hex>","part":0,"of":2,"data":"<Base64>"}  → {"ok":true} | {"ok":false,"reason":"mpd_part"}
+{"op":"dashplan","v":3,…wie v1…[,"alt":"…"],"mpd":"<64 hex>"}
+```
+
+- Eine Steuernachricht des Kanals fasst 16 384 Byte. Der Text (UTF-8, roh komprimiert mit deflate) kommt deshalb in Teilen; `mpd` ist die
+  SHA-256 der komprimierten Bytes. Die Teile kommen in der Reihenfolge ab 0; ein falscher Teil verwirft den ganzen Text (`GivenTexts`).
+- `url` ist die Adresse, unter der Kadri genau diesen Text gelesen hat. Der Helfer ruft sie dann nicht ab, weder beim Planen noch beim
+  Laden oder bei einer Wiederholung.
+- Es gibt keine Erleichterung: Fingerabdruck, strenger Leser, Profil, `ContentProtection`, Grenzen, `alt`, Adressform und die Netzregeln für
+  jedes Ziel sind dieselben wie beim eigenen Abruf. Der Text ist für den Helfer so wenig vertrauenswürdig wie die Antwort eines Servers.
+- Grenzen: 15 200 Zeichen Base64 je Teil, 16 Teile, zusammen 180 000 Byte, entpackt ≤ 4 MB. Je Kanal-Sitzung ein Text, höchstens vier
+  Sitzungen, zwei Minuten gültig, einmal verwendbar. Es wird nie mehr als die Grenze entpackt. Unvollständig, verfallen oder falsche
+  Prüfsumme → `mpd_missing`; kein gültiges deflate oder Anhang → `mpd_given`; zu groß → `manifest_size`.
+- Der Text bleibt komprimiert im Arbeitsspeicher, beim Plan und beim laufenden Auftrag. Er steht nie im Journal, in einer Datei, im Status
+  oder in einer Meldung.
+- Fähigkeit im Status: `"mpd":1` in `dashdl`. Ohne sie sendet Kadri nie v3.
+
+## Nachtrag: Abweisung mit 403 (`Ways`)
+
+Weist ein Server das Manifest, die Bild- oder die Tonspur mit 403 ab, folgt dieselbe Adresse je Quelle einmal in den weiteren Formen aus
+[DOWNLOADS-C2](DOWNLOADS-C2.md#abweisung-mit-403), hier ohne Bereichsangabe. Die Form, die etwas bringt, gilt für den Rest dieser Quelle.
+401, 404, 410 und jede Ablehnung durch die Netzregeln lösen nichts aus; 408, 429 und 5xx beenden die Reihe. Nie Cookies oder Anmeldung.
+Der Status nennt die Antwortcodes (`"tries":"403,200"`).
+
+Prüfung beider Nachträge: `TestDashGiven` in `tests/java/dashdl/run.sh`, dazu 38 neue oder angepasste Proben in `mutation.py`.
 
 ## 9. Offen für S3c (nicht Teil von S3b)
 

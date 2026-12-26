@@ -10,6 +10,9 @@ C = 'de/evp/helfer/ControlCommands.java'
 W = 'de/evp/helfer/dashdl/Webm.java'
 R = 'de/evp/helfer/dashdl/WebmRemux.java'
 P = 'de/evp/helfer/dash/DashPlan.java'
+F = 'de/evp/helfer/dashdl/DashFetch.java'
+Y = 'de/evp/helfer/dashdl/Ways.java'
+T = 'de/evp/helfer/dashdl/GivenTexts.java'
 M = [
     # Fingerabdruck und Sitzungsbindung
     (E, 'if (!src.fp.equals(fp)) return planFail("manifest_mismatch", phase);', ''),
@@ -26,7 +29,7 @@ M = [
     (E, '            Object vInfo = inspectInit(job, \'v\', "video", c.video.rep.codecs, c.webm);\n', '            Object vInfo = c.webm ? inspectInit(job, \'v\', "video", c.video.rep.codecs, true) : new Fmp4Inspect.Info(12800, 0);\n'),
     (E, 'else Fmp4Inspect.segment(part); }', '}'),
     # Wiederaufnahme, Journal, Veröffentlichung, Abbruch
-    (E, 'try { ok = fetch.unchanged(url, known.length, known.etag); }', 'try { ok = true; }'),
+    (E, 'try { ok = way.now((h, c) -> new HlsFetch(h, job.cancel, c).unchanged(url, known.length, known.etag)); }', 'try { ok = true; }'),
     (E, '                job.journal.state = HlsJournal.State.PUBLISHING;\n', ''),
     (E, 'if (j.cancelRequested && j.state != HlsJournal.State.DONE && j.state != HlsJournal.State.CANCELLED) {', 'if (false) {'),
     (E, 'boolean published = j.ref != null && j.total > 0 && isPublished(j.ref, j.total);', 'boolean published = j.ref != null;'),
@@ -68,7 +71,7 @@ M = [
     (C, '                fp = p.hex(64);', '                fp = p.printable(80);'),
     (C, '                for (int k = 0; k < i; k++) if (out[k] == out[i]) throw new IllegalArgumentException("indices");', ''),
     (C, 'if (!"dlstart".equals(op) && !"hlsplan".equals(op) && !"dashplan".equals(op)) throw new IllegalArgumentException("context field");', 'if (!"dlstart".equals(op) && !"hlsplan".equals(op) && !op.startsWith("dash")) throw new IllegalArgumentException("context field");'),
-    (C, 'if ((fp != null || played != null || alt != null) && !"dashplan".equals(op)) throw new IllegalArgumentException("dash field");', ''),
+    (C, 'if ((fp != null || played != null || alt != null || mpd != null) && !"dashplan".equals(op)) throw new IllegalArgumentException("dash field");', ''),
     (C, '            if (dash == null || downloads == null || peer == null) return REJECTED;', '            if (downloads == null || peer == null) return REJECTED;'),
     (C, ' || (hls != null && hls.knows(r.id)))\n', ')\n'),
     (C, '            if (dash != null && dash.knows(r.id)) return "{\\"ok\\":false,\\"id\\":\\"" + r.id + "\\",\\"state\\":\\"rejected\\",\\"reason\\":\\"id_in_use\\"}";\n', ''),
@@ -78,12 +81,47 @@ M = [
     (E, 'if (sel != null && expectFp != null && !fp.equals(expectFp)) { if (phase != null) phase.at = "fingerprint"; throw new Stop(HlsJournal.State.FAILED, mismatch); }', ''),
     (E, 'if (http.blockedStatically(t.initUrl()) || http.blockedStatically(t.segment(0).url)) return planFail("blocked_host", phase);', ''),
     (E, 'if (p.alt != null) { try { sel = BaseSelection.parse(p.alt); } catch (DashException e) { throw new Stop(HlsJournal.State.FAILED, "plan_changed"); } }', ''),
-    (C, ' || (v2 != (alt != null))) throw new IllegalArgumentException("dash fields");', ') throw new IllegalArgumentException("dash fields");'),
+    (C, ' || (!v3 && v2 != (alt != null))) throw new IllegalArgumentException("dash fields");', ') throw new IllegalArgumentException("dash fields");'),
     (C, 'if (!alt.matches("[mpsr0-9:;]+")) throw new IllegalArgumentException("alt");', ''),
     # S4b-8: Fähigkeit urlq
-    (C, '\\"alt\\":1,\\"urlq\\":1,\\"joint\\":1}}";', '\\"alt\\":1,\\"joint\\":1}}";'),
+    (C, '\\"alt\\":1,\\"urlq\\":1,', '\\"alt\\":1,'),
+    # dashplan v3: mitgegebener Manifesttext – dieselben Prüfungen wie beim eigenen Abruf, feste Grenzen, nur mit v3
+    (F, 'if (out.size() + n > DashLimits.MAX_MANIFEST_BYTES) throw new DashException("manifest_size");', ''),
+    (F, 'if (z.getRemaining() != 0 || out.size() == 0) throw new DashException("mpd_given");', ''),
+    (F, 'if (n == 0 && !z.finished()) throw new DashException("mpd_given");', 'if (n == 0 && !z.finished()) break;'),
+    (F, '        try { HlsUri.check(url, "manifest"); } catch (HlsException e) { throw new DashException(e.reason); }\n        Inflater', '        Inflater'),
+    (E, 'loadSource(p.sourceUrl, p.mpd, ', 'loadSource(p.sourceUrl, null, '),
+    (E, 'loadSource(url, mpd, cancel', 'loadSource(url, null, cancel'),
+    (E, 'if (mpd != null && text == null) return planFail("mpd_missing", null);', ''),
+    (T, ' || !e.name.equals(name) || e.of != of || e.parts != part', ' || !e.name.equals(name) || e.of != of'),
+    (T, ' || !e.name.equals(name) || e.of != of || e.parts != part', ' || !e.name.equals(name) || e.parts != part'),
+    (T, ' || !e.name.equals(name) || e.of != of || e.parts != part', ' || e.of != of || e.parts != part'),
+    (T, ' || e.data.size() + data.length > MAX_BYTES', ''),
+    (T, 'of >= 1 && of <= MAX_PARTS ? ', 'of >= 1 ? '),
+    (T, 'while (list.size() >= MAX_PEERS) list.remove(0);', ''),
+    (T, 'e.parts != e.of || ', ''),
+    (T, 'return sha256(all).equals(name) ? all : null;', 'return all;'),
+    (T, 'list.removeIf(x -> x.until <= now);', ''),
+    (T, 'if (Arrays.equals(x.peer, peer)) { list.remove(x); return x; }', 'if (Arrays.equals(x.peer, peer)) return x;'),
+    (T, 'if (Arrays.equals(x.peer, peer)) { list.remove(x); return x; }', '{ list.remove(x); return x; }'),
+    (C, 'if (raw.length > MAX_DOWNLOAD_REQUEST && !"dashmpd".equals(op)) throw new IllegalArgumentException("size");', ''),
+    (C, ' || part >= of || data == null', ' || data == null'),
+    (C, ' || option != null || bind != null || context != RequestContext.NONE || fp != null || played != null || alt != null) throw new IllegalArgumentException("mpd fields");', ') throw new IllegalArgumentException("mpd fields");'),
+    (C, 'if (part >= 0 || of >= 0 || data != null) throw new IllegalArgumentException("mpd field");', ''),
+    (C, 'end - start > max || ', ''),
+    (C, 'v3 != (mpd != null)', '(v3 && mpd == null)'),
+    (C, '|| alt != null || mpd != null) && !"dashplan".equals(op))', '|| alt != null) && !"dashplan".equals(op))'),
+    (C, ',\\"joint\\":1,\\"mpd\\":1}}";', ',\\"joint\\":1}}";'),
+    # Weitere Anfrageformen nach 403 (Ways): je Quelle einmal, nur nach 403, Netzregeln beenden sofort
+    (Y, 'if (!"http_403".equals(reason(e))) throw e;', ''),
+    (Y, 'if (asked) throw first;', ''),
+    (Y, 'if (form != used) return in(form, get);', ''),
+    (Y, '                form = f;\n', ''),
+    (Y, '                throw e;\n            } catch (HlsException | DashException e) {', '                why = "io";\n            } catch (HlsException | DashException e) {'),
+    (Y, 'if (Retry.transientStatus(code)) break;', ''),
+    (Y, 'f == Form.OWN_NAME ? http : f.system()', 'f == Form.OWN_NAME ? http : false'),
     # WebM (VP9 + Opus): Fähigkeit, Paarung, Leser
-    (C, ',\\"urlq\\":1,\\"joint\\":1}}";', ',\\"urlq\\":1}}";'),
+    (C, ',\\"urlq\\":1,\\"joint\\":1,', ',\\"urlq\\":1,'),
     (C, '\\"fmp4-avc-aac\\",\\"webm-vp9-opus\\"],\\"fp\\"', '\\"fmp4-avc-aac\\"],\\"fp\\"'),
     (P, 'if (DashProfile.family(vt.rep) != DashProfile.family(at.rep)) continue;', ''),
     (W, 'case ID_ENCODINGS: throw bad("encrypted");', 'case ID_ENCODINGS: break;'),

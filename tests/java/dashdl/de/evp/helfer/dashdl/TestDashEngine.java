@@ -77,9 +77,15 @@ public final class TestDashEngine {
         volatile boolean redirectForeignSeg;
         final AtomicInteger rot = new AtomicInteger();
         final List<String> segQueries = new CopyOnWriteArrayList<>();
+        // Abweisung nach Anfrageform (Status oder 0 = Datei), Abrufe des Manifests und Kurzform jeder Stückanfrage
+        volatile java.util.function.ToIntFunction<HttpExchange> refuse;
+        final AtomicInteger mpds = new AtomicInteger();
+        final List<String> asked = new CopyOnWriteArrayList<>();
 
-        Server() throws IOException {
-            srv = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        Server() throws IOException { this(HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)); }
+
+        Server(HttpServer http) {
+            srv = http;
             port = srv.getAddress().getPort();
             srv.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
             srv.createContext("/", this::handle);
@@ -91,7 +97,7 @@ public final class TestDashEngine {
         void reset() {
             mpdText = null; gzipMpd = null; failPath = null; failStatus = 0; fail503.set(0); override.clear(); redirectPrivate = false; weakEtag = false;
             fullGets.clear(); rangeGets.clear(); leaks.clear(); referers.clear(); hosts.clear();
-            needQuery = null; rdQuery = null; redirectForeignSeg = false; rot.set(0); segQueries.clear();
+            needQuery = null; rdQuery = null; redirectForeignSeg = false; rot.set(0); segQueries.clear(); refuse = null; mpds.set(0); asked.clear();
         }
 
         int full(String suffix) { int n = 0; for (Map.Entry<String, AtomicInteger> e : fullGets.entrySet()) if (e.getKey().endsWith(suffix)) n += e.getValue().get(); return n; }
@@ -123,6 +129,11 @@ public final class TestDashEngine {
                     }
                     if (needQuery != null && !viaG && !needQuery.equals(query)) { x.sendResponseHeaders(403, -1); return; }
                 }
+                if (name.equals("manifest.mpd")) mpds.incrementAndGet();
+                java.util.function.ToIntFunction<HttpExchange> no = refuse;
+                int code = no == null ? 0 : no.applyAsInt(x);
+                asked.add(name + " " + code);
+                if (code != 0) { x.sendResponseHeaders(code, -1); return; }
                 if (redirectPrivate && name.startsWith("chunk-")) {
                     x.getResponseHeaders().set("Location", "http://10.0.0.1/" + name);
                     x.sendResponseHeaders(302, -1); return;
@@ -828,6 +839,14 @@ public final class TestDashEngine {
             calls.add("plan2 " + bind + " " + fp + " " + alt);
             return "{\"ok\":true,\"planId\":\"p\"}";
         }
+        @Override public String plan(byte[] peer, String bind, String url, String fp, int[] played, RequestContext c, String alt, String mpd) {
+            calls.add("plan3 " + bind + " " + fp + " " + alt + " " + mpd);
+            return "{\"ok\":true,\"planId\":\"p\"}";
+        }
+        @Override public String part(byte[] peer, String mpd, int part, int of, byte[] data) {
+            calls.add("part " + mpd + " " + part + "/" + of + " " + data.length + " " + new String(data, 0, 5, StandardCharsets.US_ASCII));
+            return "{\"ok\":true}";
+        }
         @Override public String start(byte[] peer, String bind, String id, String planId, String option, String name) { calls.add("start " + id); return "{\"ok\":true,\"id\":\"" + id + "\",\"kind\":\"dash\"}"; }
         @Override public boolean knows(String id) { return id.equals(known); }
         @Override public String status(String id) { calls.add("status " + id); return "{\"ok\":true,\"id\":\"" + id + "\",\"kind\":\"dash\",\"state\":\"running\"}"; }
@@ -889,6 +908,59 @@ public final class TestDashEngine {
         int rej2 = 0;
         for (String b : bad2) if (cmd(b, d).equals(ControlCommands.REJECTED)) rej2++; else System.out.println("     angenommen: " + b);
         check("Kanal: " + bad2.length + " ungültige alt-Anfragen abgelehnt (nur dashplan v2, nur Auswahl-Zeichen, kein Host, einmal)", rej2 == bad2.length, rej2);
+        // dashmpd (Teil des Manifesttexts, darf groß sein) und dashplan v3 = v1/v2 + "mpd" (dessen Prüfsumme)
+        d.calls.clear();
+        String sum = repeat('c', 64), v3 = "{\"op\":\"dashplan\",\"v\":3,\"url\":\"https://x/m.mpd\",\"fp\":\"" + fp + "\"," + bind, name = ",\"mpd\":\"" + sum + "\"";
+        String ok3 = cmd(v3 + name + "}", d), ok4 = cmd(v3 + ",\"alt\":\"m:1\"" + name + "}", d);
+        check("Kanal: dashplan v3 mit übergebenem Text, ohne und mit Auswahl, wird angenommen", ok3.contains("\"planId\"") && ok4.contains("\"planId\"")
+            && d.calls.equals(Arrays.asList("plan3 p1|3|7 " + fp + " null " + sum, "plan3 p1|3|7 " + fp + " m:1 " + sum)), d.calls);
+        String pre = "{\"op\":\"dashmpd\",\"v\":1" + name, part = pre + ",\"part\":0,\"of\":2";
+        String ok5 = cmd(part + ",\"data\":\"SGFsbG8=\"}", d), ok6 = cmd(pre + ",\"part\":1,\"of\":2,\"data\":\"" + repeat('A', ControlCommands.MAX_PART_BASE64) + "\"}", d);
+        check("Kanal: dashmpd wird dekodiert weitergereicht, auch der größte Teil", ok5.equals("{\"ok\":true}") && ok6.equals("{\"ok\":true}")
+            && d.calls.subList(2, 4).equals(Arrays.asList("part " + sum + " 0/2 5 Hallo", "part " + sum + " 1/2 " + ControlCommands.MAX_PART_BASE64 / 4 * 3 + " \0\0\0\0\0")), d.calls.size());
+        check("Kanal: der größte Teil passt mit allen Feldern in eine Steuernachricht (16384 Byte)", ControlCommands.MAX_PART_REQUEST <= 16_384 && ControlCommands.MAX_PART_BASE64 + 150 <= ControlCommands.MAX_PART_REQUEST, "");
+        String data = ",\"data\":\"SGFsbG8h\"";
+        String[] bad3 = {
+            v3 + "}",                                                                         // v3 ohne Text
+            v3 + ",\"alt\":\"m:1\"}",
+            v3 + ",\"mpd\":\"" + repeat('c', 63) + "\"}",
+            v3 + ",\"mpd\":\"" + repeat('C', 64) + "\"}",
+            v3 + name + name + "}",
+            v3 + name + ",\"cookie\":\"a\"}",
+            v3 + name + data + "}",                                                           // Text selbst nur in dashmpd
+            v3 + name + ",\"part\":0,\"of\":1}",
+            v3.replace("\"v\":3", "\"v\":1") + name + "}",
+            v3.replace("\"v\":3", "\"v\":2") + ",\"alt\":\"m:1\"" + name + "}",
+            v3.replace("\"v\":3", "\"v\":4") + name + "}",
+            v3 + name + repeat(' ', 5000) + "}",                                              // groß, aber nicht dashmpd
+            "{\"op\":\"hlsplan\",\"v\":3,\"url\":\"https://x/m.m3u8\"," + bind + name + "}",
+            "{\"op\":\"dashstart\",\"v\":3,\"id\":\"" + id + "\",\"planId\":\"" + plan + "\",\"option\":\"" + opt + "\"," + bind + name + "}",
+            "{\"op\":\"dlstart\",\"id\":\"" + id + "\",\"url\":\"https://x/a.mp4\"" + name + "}",
+            "{\"op\":\"dlstart\",\"id\":\"" + id + "\",\"url\":\"https://x/a.mp4\"" + data + "}",
+            part + "}",
+            pre + ",\"of\":2" + data + "}",
+            pre + ",\"part\":0" + data + "}",
+            pre + ",\"part\":2,\"of\":2" + data + "}",
+            pre + ",\"part\":0,\"of\":0" + data + "}",
+            pre + ",\"part\":-1,\"of\":2" + data + "}",
+            pre + ",\"part\":0.5,\"of\":2" + data + "}",
+            part + ",\"part\":0" + data + "}",
+            part + data + data + "}",
+            part + data + ",\"url\":\"https://x/m.mpd\"}",
+            part + data + "," + bind + "}",
+            part + data + ",\"ref\":\"https://site.example/\"}",
+            part.replace("\"v\":1", "\"v\":2") + data + "}",
+            part.replace(",\"v\":1", "") + data + "}",
+            part.replace(name, "") + data + "}",
+            part + ",\"data\":\"\"}",                                                          // leer
+            part + ",\"data\":\"SGFsbG8\"}",                                                   // ohne Auffüllung
+            part + ",\"data\":\"SGFs bG8=\"}",                                                 // Leerzeichen
+            part + ",\"data\":\"SGFsbG8_\"}",                                                  // URL-Alphabet
+            part + ",\"data\":\"" + repeat('A', ControlCommands.MAX_PART_BASE64 + 4) + "\"}",
+        };
+        int rej3 = 0;
+        for (String b : bad3) if (cmd(b, d).equals(ControlCommands.REJECTED)) rej3++; else System.out.println("     angenommen: " + b.substring(0, Math.min(260, b.length())));
+        check("Kanal: " + bad3.length + " ungültige Anfragen mit Manifesttext abgelehnt (genaue Felder, strenges Base64, einmal, Größe)", rej3 == bad3.length && d.calls.size() == 4, rej3);
         int rejected = 0;
         for (String b : bad) if (cmd(b, d).equals(ControlCommands.REJECTED)) rejected++; else System.out.println("     angenommen: " + b);
         check("Kanal: " + bad.length + " ungültige DASH-Anfragen abgelehnt (fp-Form, Version, Bindung, played-Form, fremde Felder, Kontext nur bei dashplan)", rejected == bad.length, rejected);
@@ -920,8 +992,8 @@ public final class TestDashEngine {
         check("Kanal: eine Kennung gehört genau einer Art (HLS-Kennung startet kein DASH und umgekehrt) → id_in_use",
             inUse.contains("id_in_use") && fresh.calls.isEmpty() && inUse2.contains("id_in_use"), inUse + " " + inUse2);
         String status = ControlCommands.statusJson("1.0", true, true, 3, 15, 0.5f, Boolean.FALSE, true);
-        check("Status: Fähigkeit dashdl {v:1, fmp4-avc-aac, kadri-dash-fp/1, ctx, alt (S4b-6), urlq (S4b-8), WebM-Profil und joint}; ohne DASH unverändert",
-            status.contains("\"dashdl\":{\"v\":1,\"profiles\":[\"fmp4-avc-aac\",\"webm-vp9-opus\"],\"fp\":\"kadri-dash-fp/1\",\"ctx\":1,\"alt\":1,\"urlq\":1,\"joint\":1}") && status.contains("\"hls\":{")
+        check("Status: Fähigkeit dashdl {v:1, fmp4-avc-aac, kadri-dash-fp/1, ctx, alt (S4b-6), urlq (S4b-8), WebM-Profil, joint und mpd}; ohne DASH unverändert",
+            status.contains("\"dashdl\":{\"v\":1,\"profiles\":[\"fmp4-avc-aac\",\"webm-vp9-opus\"],\"fp\":\"kadri-dash-fp/1\",\"ctx\":1,\"alt\":1,\"urlq\":1,\"joint\":1,\"mpd\":1}") && status.contains("\"hls\":{")
                 && ControlCommands.statusJson("1.0", true, true, 3, 15, 0.5f, Boolean.FALSE, false).equals(ControlCommands.statusJson("1.0", true, true, 3, 15, 0.5f, Boolean.FALSE)), status);
     }
 

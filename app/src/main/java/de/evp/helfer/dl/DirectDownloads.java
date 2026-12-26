@@ -101,7 +101,7 @@ public final class DirectDownloads implements ControlCommands.DownloadControl {
      * Browser-Kennung ohne Browser ab und lassen die App unter ihrem eigenen Namen zu. Zuletzt folgt, wo es sie gibt, die Netzschicht
      * von Android selbst: Manche Server erkennen schon am Verbindungsaufbau, dass kein Browser fragt.
      */
-    enum Form {
+    public enum Form {
         /** wie ein Videoplayer ({@link SafeHttpClient#likePlayer()}, {@code Range: bytes=0-}) */
         PLAYER,
         /** ebenso, ohne die Herkunft der Seite */
@@ -113,16 +113,16 @@ public final class DirectDownloads implements ControlCommands.DownloadControl {
         /** ebenso, ohne die Herkunft der Seite */
         BROWSER_NO_REFERER;
 
-        boolean system() { return this == BROWSER || this == BROWSER_NO_REFERER; }
+        public boolean system() { return this == BROWSER || this == BROWSER_NO_REFERER; }
 
         /** Nur Formen, die sich von allen vorherigen unterscheiden. */
-        boolean differs(RequestContext given, String url) {
+        public boolean differs(RequestContext given, String url) {
             boolean https = url.regionMatches(true, 0, "https:", 0, 6), referred = given.refererFor(https) != null;
             if (system() && !https) return false;
             return this == PLAYER || this == BROWSER || (this == OWN_NAME ? referred || given.userAgent != null : referred);
         }
 
-        RequestContext context(RequestContext given) {
+        public RequestContext context(RequestContext given) {
             return this == PLAYER || this == BROWSER ? given : this == OWN_NAME ? RequestContext.NONE : given.withoutReferer();
         }
     }

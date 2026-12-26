@@ -61,7 +61,11 @@ import de.evp.helfer.net.SafeHttpClient;
  *       berechnen und mit dem von Kadri übergebenen vergleichen – abweichend → {@code manifest_mismatch}. Dann S3-Profil
  *       und vollständiger Plan ({@link DashPlan}); Optionen ohne Adressen. Pläne nur im Arbeitsspeicher, gebunden an
  *       Kanal-Sitzung und Kadris Bindung, {@link #PLAN_TTL_MS} gültig, höchstens {@link #MAX_PLANS_PER_PEER} je Sitzung.</li>
- *   <li>{@code dashstart}: jeder Versuch lädt das MPD neu; Fingerabdruck ≠ Plan → {@code plan_changed} (fehlgeschlagen).
+ *   <li>{@code dashplan} v3: Kadri gibt den Text des Manifests mit, das es am laufenden Video belegt hat (bei vielen Servern sieht
+ *       es bei jedem Abruf anders aus). Statt des eigenen Abrufs gilt dann dieser Text – mit demselben Abdruckvergleich, Leser,
+ *       Profil, denselben Grenzen und Adressregeln. Er bleibt komprimiert im Arbeitsspeicher beim Plan, nie auf dem Gerät.</li>
+ *   <li>{@code dashstart}: jeder Versuch lädt das MPD neu (v3: nimmt den Text des Plans); Fingerabdruck ≠ Plan → {@code plan_changed} (fehlgeschlagen).
+ *       Weist ein Server mit 403 ab, folgen je Spur einmal die weiteren Formen ({@link Ways}).
  *       Erst Init-Ressourcen laden und mit {@link Fmp4Inspect} prüfen (Container, Codec gegen MPD, Verschlüsselung), dann
  *       die Stücke – jedes wird vor der Aufnahme ins Journal geprüft. Remux (global genau einer), Prüfung der Ausgabe
  *       (Spuren, Samples, Dauer ≈ Plan), atomare Veröffentlichung.</li>
@@ -98,7 +102,7 @@ public final class DashEngine implements ControlCommands.DashControl {
 
     public interface Clock { long nowMs(); }
 
-    private final SafeHttpClient http;
+    private final SafeHttpClient http, player;   // player: Anfrageform eines Videoplayers (Ways)
     private final DownloadStore store;
     private final DirectDownloads.Listener listener;
     private final File root;
@@ -126,6 +130,7 @@ public final class DashEngine implements ControlCommands.DashControl {
     public DashEngine(SafeHttpClient http, DownloadStore store, DirectDownloads.Listener listener, File root, HlsRemux remux,
             JobSlots slots, long maxSamples, HlsJournal.Hooks hooks, Clock clock) throws IOException {
         this.http = http.withoutConnectionReuse();
+        this.player = this.http.likePlayer();
         this.store = store;
         this.listener = listener;
         this.root = root;
@@ -159,7 +164,9 @@ public final class DashEngine implements ControlCommands.DashControl {
         final double duration;
         final RequestContext context;
         final String alt;   // S4b-6: Auswahl unter mehreren BaseURL (null: höchstens eine je Ebene)
-        PlanEntry(String planId, byte[] peer, String bind, long expires, String sourceUrl, String fp, List<Option> options, double duration, RequestContext context, String alt) {
+        final byte[] mpd;   // dashplan v3: mitgegebener Manifesttext, komprimiert (null: selbst geladen)
+        PlanEntry(String planId, byte[] peer, String bind, long expires, String sourceUrl, String fp, List<Option> options, double duration, RequestContext context, String alt, byte[] mpd) {
+            this.mpd = mpd;
             this.planId = planId; this.peer = peer; this.bind = bind; this.expires = expires; this.sourceUrl = sourceUrl; this.fp = fp;
             this.options = options; this.duration = duration; this.context = context == null ? RequestContext.NONE : context; this.alt = alt;
         }
@@ -197,6 +204,27 @@ public final class DashEngine implements ControlCommands.DashControl {
      */
     @Override
     public String plan(byte[] peer, String bind, String url, String fp, int[] played, RequestContext context, String alt) {
+        return planGiven(peer, bind, url, fp, played, context, alt, null);
+    }
+
+    private final GivenTexts texts = new GivenTexts();
+
+    /** dashmpd: Teil des Manifesttexts für den nächsten {@code dashplan} v3 derselben Kanal-Sitzung. */
+    @Override
+    public String part(byte[] peer, String mpd, int part, int of, byte[] data) {
+        return texts.add(peer, mpd, part, of, data, clock.nowMs()) ? "{\"ok\":true}" : "{\"ok\":false,\"reason\":\"mpd_part\"}";
+    }
+
+    /** dashplan v3 mit dem vorher in Teilen übergebenen Text; ist er nicht vollständig da, sendet Kadri ihn neu ({@code mpd_missing}). */
+    @Override
+    public String plan(byte[] peer, String bind, String url, String fp, int[] played, RequestContext context, String alt, String mpd) {
+        byte[] text = mpd == null ? null : texts.take(peer, mpd, clock.nowMs());
+        if (mpd != null && text == null) return planFail("mpd_missing", null);
+        return planGiven(peer, bind, url, fp, played, context, alt, text);
+    }
+
+    /** Mit {@code mpd} (komprimiert) kommt der Manifesttext von Kadri statt vom Server; alles Weitere ist gleich. */
+    String planGiven(byte[] peer, String bind, String url, String fp, int[] played, RequestContext context, String alt, byte[] mpd) {
         RequestContext ctx = context == null ? RequestContext.NONE : context;
         SafeHttpClient.Cancellation cancel = new SafeHttpClient.Cancellation();
         Phase0 phase = new Phase0();
@@ -208,7 +236,7 @@ public final class DashEngine implements ControlCommands.DashControl {
                 try { sel = BaseSelection.parse(alt); } catch (DashException e) { return planFail("alt_invalid", null); }
             }
             long deadline = clock.nowMs() + PLAN_DEADLINE_MS;
-            Source src = loadSource(url, cancel, deadline, ctx, phase, sel, fp, "manifest_mismatch");
+            Source src = loadSource(url, mpd, cancel, deadline, ctx, phase, sel, fp, "manifest_mismatch");
             phase.at = "fingerprint";
             if (!src.fp.equals(fp)) return planFail("manifest_mismatch", phase);
             phase.at = "options";
@@ -225,7 +253,7 @@ public final class DashEngine implements ControlCommands.DashControl {
             }
             String planId = hex(randomBytes(16));
             double dur = src.plan.seconds.doubleValue();
-            PlanEntry e = new PlanEntry(planId, peer.clone(), bind, clock.nowMs() + PLAN_TTL_MS, url, src.fp, options, dur, ctx, alt);
+            PlanEntry e = new PlanEntry(planId, peer.clone(), bind, clock.nowMs() + PLAN_TTL_MS, url, src.fp, options, dur, ctx, alt, mpd);
             synchronized (this) { putPlan(e); }
             StringBuilder b = new StringBuilder("{\"ok\":true,\"planId\":\"").append(planId).append("\",\"expiresSec\":").append(PLAN_TTL_MS / 1000)
                 .append(",\"duration\":").append(String.format(Locale.ROOT, "%.3f", dur)).append(",\"fp\":\"").append(DashFingerprint.VERSION).append("\",\"options\":[");
@@ -308,10 +336,10 @@ public final class DashEngine implements ControlCommands.DashControl {
      * MPD laden, lesen, Fingerabdruck, S3-Profil und vollständiger Plan. S4b-6: mit Auswahl {@code sel} wird der Abdruck
      * über das ganze MPD (alle Alternativen, BaseSelection.FIRST) und der Plan über die gewählte Projektion berechnet.
      */
-    private Source loadSource(String url, SafeHttpClient.Cancellation cancel, long deadline, RequestContext ctx, Phase0 phase, BaseSelection sel,
+    private Source loadSource(String url, byte[] given, SafeHttpClient.Cancellation cancel, long deadline, RequestContext ctx, Phase0 phase, BaseSelection sel,
                               String expectFp, String mismatch) throws IOException, DashException, Stop {
-        if (phase != null) phase.at = "mpd_fetch";
-        DashFetch.Text t = manifest(url, cancel, deadline, ctx);
+        if (phase != null) phase.at = given == null ? "mpd_fetch" : "mpd_given";
+        DashFetch.Text t = given == null ? manifest(url, cancel, deadline, ctx) : DashFetch.given(given, url);
         if (phase != null) phase.at = "mpd_parse";
         DashManifest m, all;
         try { all = DashManifest.parse(t.body, t.finalUrl, sel == null ? null : BaseSelection.FIRST); }
@@ -335,7 +363,9 @@ public final class DashEngine implements ControlCommands.DashControl {
         try { got = slots.acquireHttp(wait, cancel::isCancelled); }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new DashException("cancelled"); }
         if (!got) throw new DashException(cancel.isCancelled() ? "cancelled" : "busy");
-        try { return DashFetch.manifest(http, cancel, ctx, url); }
+        try { return new Ways(http, player, ctx).get(url, cancel, (h, c) -> DashFetch.manifest(h, cancel, c, url)); }
+        catch (IOException | DashException | RuntimeException e) { throw e; }
+        catch (Exception e) { throw new DashException("io"); }   // (Ways: Netzschicht des Systems gerade nicht nutzbar)
         finally { slots.releaseHttp(); }
     }
 
@@ -359,7 +389,8 @@ public final class DashEngine implements ControlCommands.DashControl {
         volatile String sourceOption;
         String failAt;                 // mpd | video_init | audio_init | video_segment | audio_segment (unter synchronized(job))
         int failIndex = -1;
-        volatile RequestContext context = RequestContext.NONE;
+        volatile Ways videoWay, audioWay;   // Anfrageform je Spur, für den ganzen Lauf (launch)
+        Ways way(char track) { return track == 'v' ? videoWay : audioWay; }
         volatile Webm.Track webmVideo, webmAudio;   // geprüfte Spuren, wenn dieser Auftrag WebM ist
         Job(String id, File dir, HlsJournal journal) { this.id = id; this.dir = dir; this.journal = journal; }
         boolean userCancelled() { synchronized (this) { return journal.cancelRequested; } }
@@ -436,6 +467,8 @@ public final class DashEngine implements ControlCommands.DashControl {
     private void launch(Job j, PlanEntry p, String optionId) {
         j.source = p;
         j.sourceOption = optionId;
+        j.videoWay = new Ways(http, player, p.context);
+        j.audioWay = new Ways(http, player, p.context);
         Thread t = new Thread(() -> run(j, p, optionId), "evp-dash");
         t.setDaemon(true);
         try { t.start(); }
@@ -587,7 +620,6 @@ public final class DashEngine implements ControlCommands.DashControl {
         try {
             if (!store.writable()) throw new Stop(HlsJournal.State.FAILED, "storage_permission");
             synchronized (job) { job.failAt = null; job.failIndex = -1; }
-            job.context = planEntry.context;
             Chosen c = recheck(job, planEntry, optionId);
             List<String> vRes = c.vRes, aRes = c.aRes;
             String shape = shape(job.journal.salt, planEntry.fp, c);
@@ -791,7 +823,7 @@ public final class DashEngine implements ControlCommands.DashControl {
         try {
             BaseSelection sel = null;
             if (p.alt != null) { try { sel = BaseSelection.parse(p.alt); } catch (DashException e) { throw new Stop(HlsJournal.State.FAILED, "plan_changed"); } }
-            src = loadSource(p.sourceUrl, job.cancel, deadline, p.context, null, sel, p.fp, "plan_changed");
+            src = loadSource(p.sourceUrl, p.mpd, job.cancel, deadline, p.context, null, sel, p.fp, "plan_changed");
         } catch (DashException e) {
             if (e.reason.startsWith("http_")) synchronized (job) { if (job.failAt == null) { job.failAt = "mpd"; job.failIndex = -1; } }
             throw e;
@@ -878,12 +910,12 @@ public final class DashEngine implements ControlCommands.DashControl {
         File seg = new File(job.dir, key + ".seg"), part = new File(job.dir, key + ".part");
         HlsJournal.Res known;
         synchronized (job) { known = job.journal.resources.get(key); }
-        HlsFetch fetch = new HlsFetch(http, job.cancel, job.context);
+        Ways way = job.way(track);
         if (known != null) {
             boolean ok = known.etag != null && seg.isFile() && seg.length() == known.length && known.sha256.equals(fileSha(seg));
             if (ok) {
                 acquireHttp(job);
-                try { ok = fetch.unchanged(url, known.length, known.etag); }
+                try { ok = way.now((h, c) -> new HlsFetch(h, job.cancel, c).unchanged(url, known.length, known.etag)); }
                 finally { slots.releaseHttp(); }
             }
             if (ok) {
@@ -898,7 +930,8 @@ public final class DashEngine implements ControlCommands.DashControl {
         HlsFetch.Fetched got;
         acquireHttp(job);
         try {
-            got = fetch.resourceVerified(url, part, index == 0 ? Fmp4Inspect.MAX_INIT_BYTES : HlsPlan.MAX_SEGMENT_BYTES);
+            long max = index == 0 ? Fmp4Inspect.MAX_INIT_BYTES : HlsPlan.MAX_SEGMENT_BYTES;
+            got = way.get(url, job.cancel, (h, c) -> new HlsFetch(h, job.cancel, c).resourceVerified(url, part, max));
         } catch (HlsException e) {
             part.delete();
             String m = e.getMessage();
@@ -1150,6 +1183,8 @@ public final class DashEngine implements ControlCommands.DashControl {
             done = j.active ? j.done.get() : j.journal.resources.size();
             at = j.failAt; atIndex = j.failIndex;
         }
+        Ways v = j.videoWay, a = j.audioWay;
+        String tries = v == null || a == null ? "" : v.tries().isEmpty() ? a.tries() : v.tries();
         String state = j.active || s == HlsJournal.State.PUBLISHING ? "running" : s.name().toLowerCase(Locale.ROOT);
         boolean fin = "done".equals(state) && j.journal.total > 0;
         long bytes = fin ? j.journal.total : j.bytes.get();
@@ -1159,6 +1194,7 @@ public final class DashEngine implements ControlCommands.DashControl {
             + (j.active && j.wait != de.evp.helfer.dl.Retry.Wait.NONE ? ",\"wait\":\"" + (j.wait == de.evp.helfer.dl.Retry.Wait.OFFLINE ? "offline" : "retry") + "\"" : "")
             + (!j.active && at != null && code(reason).startsWith("http_") && (s == HlsJournal.State.INTERRUPTED || s == HlsJournal.State.FAILED)
                 ? ",\"at\":\"" + at + "\",\"at_index\":" + atIndex : "")
+            + (tries.isEmpty() ? "" : ",\"tries\":\"" + tries + "\"")
             + "}";
     }
 
