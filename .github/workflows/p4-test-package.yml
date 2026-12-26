@@ -795,7 +795,7 @@ jobs:
           die() { echo "REFUSED: $*" >&2; exit 1; }
           badging="$("$BT/aapt2" dump badging "$APK")"
           grep -q "^package: name='de.evp.helfer.p4test' versionCode='$GITHUB_RUN_NUMBER' versionName='[^']*-p4test'" <<<"$badging" || die "wrong package, version code or name"
-          grep -q "application-label:'P4 TEST Helfer'" <<<"$badging" || die "unexpected label"
+          grep -q "application-label:'Kadri Helper TEST'" <<<"$badging" || die "unexpected label"
           grep -q "native-code: 'arm64-v8a' 'x86_64'" <<<"$badging" || die "unexpected ABIs"
           if grep -q "application-debuggable" <<<"$badging"; then die "debuggable"; fi
           if grep -q "testOnly" <<<"$("$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK")"; then die "testOnly"; fi
@@ -934,7 +934,7 @@ jobs:
           ev = {
             'purpose': 'Owner-approved isolated Samsung Android 17 diagnostic test. NOT a release. Production stays UNAPPROVED.',
             'approval_id': os.environ['APPROVAL_ID'],
-            'package': 'de.evp.helfer.p4test', 'label': 'P4 TEST Helfer', 'version_code': int(os.environ['GITHUB_RUN_NUMBER']),
+            'package': 'de.evp.helfer.p4test', 'label': 'Kadri Helper TEST', 'version_code': int(os.environ['GITHUB_RUN_NUMBER']),
             'apk': 'helper-p4test.apk', 'apk_sha256': f('apk_sha256'),
             'signer': 'throwaway key generated in this workflow run, used once, deleted (never production, never the old signer)',
             'certificate_dn': 'CN=Helper P4 TEST ONLY - throwaway',

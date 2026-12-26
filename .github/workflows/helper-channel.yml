@@ -51,7 +51,7 @@ jobs:
           /bin/bash --version | head -1
           /usr/bin/openssl version
           sw_vers -productVersion
-          /bin/bash tools/p4test/synthetic-apk.sh "$RUNNER_TEMP/p4.apk" de.evp.helfer.p4test "P4 TEST Helfer"
+          /bin/bash tools/p4test/synthetic-apk.sh "$RUNNER_TEMP/p4.apk" de.evp.helfer.p4test "Kadri Helper TEST"
           /bin/bash tools/p4test/synthetic-apk.sh "$RUNNER_TEMP/other.apk" de.evp.helfer.channeltest "TEST Helper-Kanal"
           # 1) Bordmittel wie auf einem aktuellen Mac (macOS 15 bringt /sbin/sha256sum mit)
           /bin/bash tools/p4test/selftest.sh "$RUNNER_TEMP/p4.apk" "$RUNNER_TEMP/other.apk"

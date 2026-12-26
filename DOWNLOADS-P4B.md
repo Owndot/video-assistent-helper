@@ -110,7 +110,7 @@ aus dem CI-Lauf, nicht unabhängig geprüft. R8: Regeln für die App unveränder
 
 ## 8. P4-Testidentität und Signierweg (Option B)
 
-- Neue Testapp **`de.evp.helfer.p4test`** (Label „P4 TEST Helfer“), eigene Daten, eigene Keystore-Identität, eigene
+- Neue Testapp **`de.evp.helfer.p4test`** (Label „Kadri Helper TEST“, bis 1.0.24 „P4 TEST Helfer“), eigene Daten, eigene Keystore-Identität, eigene
   Kopplung. `de.evp.helfer.channeltest` und `de.evp.helfer` bleiben unberührt (kein Update, keine Deinstallation).
 - Gradle baut sie **nur unsigniert** (`tools/p4test/build-unsigned.sh`, `-Pp4VersionCode` monoton Pflicht).
 - Signieren **nur lokal beim Eigentümer**: `tools/p4test/keygen.sh` (einmalig, RSA-3072, 5 Jahre,

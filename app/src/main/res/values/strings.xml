@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Video Assistant Helper</string>
-    <color name="ic_bg">#16181D</color>
+    <string name="app_name">Kadri Helper</string>
 </resources>

@@ -167,16 +167,17 @@ public class HelferService extends Service implements ChannelServer.Host, Contro
     // ---------- Benachrichtigung (Android verlangt sie für Dienste im Hintergrund) ----------
     private void startInForeground() {
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        NotificationChannel ch = new NotificationChannel(CHANNEL, Tr.t("Helper bereit", "Helper ready"), NotificationManager.IMPORTANCE_MIN);
+        NotificationChannel ch = new NotificationChannel(CHANNEL, Tr.t("Kadri Helper bereit", "Kadri Helper ready"), NotificationManager.IMPORTANCE_MIN);
         ch.setShowBadge(false);
-        ch.setDescription(Tr.t("Zeigt an, dass der Helper für den Videoplayer bereit ist", "Shows that the helper is ready for the video player"));
+        ch.setDescription(Tr.t("Zeigt an, dass Kadri Helper für den Videoplayer bereit ist", "Shows that Kadri Helper is ready for the video player"));
         nm.createNotificationChannel(ch);
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification n = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat)
-                .setContentTitle(Tr.t("Video-Assistent Helper", "Video Assistant Helper"))
-                .setContentText(Tr.t("Bereit für Helligkeit und Lautstärke", "Ready for brightness and volume"))
+                .setContentTitle("Kadri Helper")
+                .setColor(0xFF5B3FD6)
+                .setContentText(Tr.t("Bereit für Helligkeit, Lautstärke und Downloads", "Ready for brightness, volume and downloads"))
                 .setContentIntent(open)
                 .setOngoing(true)
                 .setShowWhen(false)
@@ -231,8 +232,8 @@ public class HelferService extends Service implements ChannelServer.Host, Contro
             }
             if (!s.start()) {
                 synchronized (ChannelServer.CORE) { ChannelServer.coreOwner = null; }
-                return Tr.t("Port " + PORT + " ist belegt. Stoppe den anderen Helper (z. B. Test- oder Debug-Version) und starte diese App erneut.",
-                    "Port " + PORT + " is busy. Stop the other helper (e.g. test or debug version) and retry this app.");
+                return Tr.t("Port " + PORT + " ist belegt. Stoppe den anderen Kadri Helper (z. B. Test- oder Debug-Version) und starte diese App erneut.",
+                    "Port " + PORT + " is busy. Stop the other Kadri Helper (e.g. test or debug version) and retry this app.");
             }
             server = s;
             return null;
@@ -265,6 +266,9 @@ public class HelferService extends Service implements ChannelServer.Host, Contro
         for (int at = 0; at + 57 <= b.length; at += 57) out.add(new Registration(java.util.Arrays.copyOfRange(b, at, at + 16), b[at + 48] == 1));
         return out;
     }
+
+    /** Können Downloads gespeichert werden (Ablage bereit)? Nur für die Anzeige in der App. */
+    boolean savesVideos() { return mp4 != null; }
 
     static final class Registration {
         final byte[] id; final boolean confirmed;

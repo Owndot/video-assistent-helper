@@ -3,7 +3,7 @@
 P4_PACKAGE='de.evp.helfer.p4test'
 P4_ALIAS='helper-p4-test'
 P4_DN='CN=Helper P4 TEST ONLY - durable'
-P4_LABEL='P4 TEST Helfer'
+P4_LABEL='Kadri Helper TEST'
 
 die() { echo "REFUSED: $*" >&2; exit 1; }
 

@@ -34,8 +34,8 @@ oder ungültiges UTF-8 → `{"ok":false}`, ohne das Gerät zu berühren. Die Ant
   Geräte-PoC übernommen, nur das Paket und der AAD-Kontext geändert.
 - `HelferService` – startet den Kanal; ohne lesbare Identität oder native Bibliothek bleibt er aus („Sicherer
   Kanal nicht verfügbar“), kein Ausweichen. Widerruf meldet Erfolg erst nach dem Speichern, sonst Kanal aus.
-- `MainActivity` – „Code anzeigen“ (FLAG_SECURE, Countdown), „Browser verwalten“ (einzeln/alle trennen),
-  langes Drücken: Identität zurücksetzen. Der alte Kopplungsschlüssel wird beim Start gelöscht.
+- `MainActivity` – „Code anzeigen“ (FLAG_SECURE, Countdown), „Verbundene Browser“ (einzeln/alle trennen),
+  „Alle Kopplungen zurücksetzen“ (neue Identität, mit Rückfrage). Der alte Kopplungsschlüssel wird beim Start gelöscht.
 - Keine Sicherung/Geräteübertragung der Kanaldaten (`allowBackup=false`, Backup-/Extraktionsregeln).
 
 ## Testvariante

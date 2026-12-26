@@ -6,7 +6,10 @@ auf allen Seiten. Besteht aus zwei Teilen:
 | Teil | Was es ist | Wo |
 |---|---|---|
 | **Userscript** | der Player selbst (läuft in Vivaldi/Chrome **und Firefox** mit Violentmonkey) | `userscript/video-assistent.user.js` |
-| **Helper-App** | kleine Android-App für alles, was ein Browser nicht darf (Helligkeit, Lautstärke, Downloads) | `app/` → derzeit **keine sicher neu signierte Produktions-APK freigegeben** |
+| **Kadri Helper** (Helper-App) | kleine Android-App für alles, was ein Browser nicht darf (Helligkeit, Lautstärke, Downloads) | `app/` → derzeit **keine sicher neu signierte Produktions-APK freigegeben** |
+
+Die App heißt ab 1.0.25 **Kadri Helper** (vorher „Video-Assistent Helper“) und sieht aus wie die Kadri-Erweiterung. Paketname,
+Speicherordner `Download/Video-Assistent`, Einstellungsdatei und Kopplung sind unverändert.
 
 Der Player funktioniert auch **ohne** Helper-App – dann regeln die Gesten nur das Video selbst.
 
@@ -104,7 +107,7 @@ Für alle unterstützten Android-Versionen bleibt die `applicationId` **`de.evp.
 Erst wenn eine sicher neu signierte Produktions-APK separat freigegeben ist:
 
 1. Laufende Helper-Downloads beenden und Sprache, Design und Autostart manuell notieren. Die historische APK hat keinen Einstellungsexport. Browser-/Userscript-Einstellungen sind getrennt; alte Kopplungsschlüssel nicht übernehmen.
-2. In Android unter Einstellungen → Apps → Video-Assistent Helper die alte Produktions-App **vollständig deinstallieren**. Keine App-Daten behalten oder aus einer alten App-Sicherung zurückspielen.
+2. In Android unter Einstellungen → Apps → „Video-Assistent Helper“ (der alte Name) die alte Produktions-App **vollständig deinstallieren**. Keine App-Daten behalten oder aus einer alten App-Sicherung zurückspielen.
 3. Die dann ausdrücklich freigegebene neue APK aus der angekündigten Projektquelle prüfen und frisch installieren; Systemberechtigungen erneut erteilen und die drei Einstellungen von Hand setzen.
 4. Den vertrauenswürdigen neuen Helper starten und jeden gewünschten Browser über „Mit dem Browser verbinden“ neu koppeln; erst danach Helper-Nutzung wieder aktivieren. Bei Portkonflikt oder Verdacht auf fremde lokale Software zuerst den [vertrauenswürdigen Zustand wiederherstellen](HELPER-BETA-SECURITY.md#bei-verdacht-zurücksetzen-und-neu-koppeln).
 5. Künftige reguläre Updates verwenden **denselben neuen Signierer** und einen **steigenden `versionCode`**.
