@@ -49,15 +49,12 @@ import de.evp.helfer.hls.HlsRemux;
  * <p>Streng: genau eine Bildspur (H.264; HEVC, AV1 und VP9 nur, wenn das Gerät sie nachweislich abspielt) und genau eine
  * Tonspur (AAC; Opus ebenso nur mit Nachweis), siehe {@link HlsFormats};
  * verschlüsselte Samples, fremde Codecs, Codecwechsel, fehlender Ton → Abbruch ohne Ausgabe. Speicher: Sample ≤ 8 MiB,
- * Warteschlange je Spur ≤ 32 bis 96 MiB (je nach Heap), Sample-Budget je Auftrag (der Index von Mp4Muxer wächst je Sample), und bei
+ * Warteschlange je Spur ≤ 32 MiB, Sample-Budget je Auftrag (der Index von Mp4Muxer wächst je Sample), und bei
  * Speicherdruck Abbruch mit "memory" statt eines Absturzes. Abbruch wird zwischen jedem Leseschritt geprüft.
  */
 public final class Media3HlsRemuxer implements HlsRemux {
     public static final int MAX_SAMPLE_BYTES = 8 << 20;
-    /** Wartende Samples einer Spur: mindestens so viel, mehr nur bei entsprechend großem Heap (4K-Stücke, in denen erst alle Bilder, dann der Ton liegen). */
-    public static final long MIN_QUEUE_BYTES = 32L << 20, MAX_QUEUE_BYTES = 96L << 20;
-    static long queueLimit(long maxHeap) { return Math.max(MIN_QUEUE_BYTES, Math.min(MAX_QUEUE_BYTES, maxHeap / 5)); }
-    private static final long QUEUE_BYTES = queueLimit(Runtime.getRuntime().maxMemory());
+    public static final long MAX_QUEUE_BYTES = 32L << 20;
     static final int MAX_SEEKS = 16;
     /** Unter so viel freiem Heap (Anteil am Maximum) wird abgebrochen: der Rest bleibt für Muxer-Index und App. */
     static final double MIN_FREE_HEAP_FRACTION = 0.15;
@@ -65,6 +62,7 @@ public final class Media3HlsRemuxer implements HlsRemux {
 
     private final HlsFormats formats;
     private final double minFreeHeapFraction;
+    private final long maxQueueBytes;
 
     public Media3HlsRemuxer(boolean opusAllowed) { this(opusAllowed, MIN_FREE_HEAP_FRACTION); }
 
@@ -73,9 +71,12 @@ public final class Media3HlsRemuxer implements HlsRemux {
     /** {@code minFreeHeapFraction}: unter diesem freien Anteil des Java-Heaps bricht der Remux mit "memory" ab. */
     public Media3HlsRemuxer(boolean opusAllowed, double minFreeHeapFraction) { this(HlsFormats.basic(opusAllowed), minFreeHeapFraction); }
 
-    public Media3HlsRemuxer(HlsFormats formats, double minFreeHeapFraction) {
+    public Media3HlsRemuxer(HlsFormats formats, double minFreeHeapFraction) { this(formats, minFreeHeapFraction, MAX_QUEUE_BYTES); }
+
+    Media3HlsRemuxer(HlsFormats formats, double minFreeHeapFraction, long maxQueueBytes) {
         this.formats = formats;
         this.minFreeHeapFraction = minFreeHeapFraction;
+        this.maxQueueBytes = maxQueueBytes;
     }
 
     /** Familie (wie in {@link HlsFormats}) eines Formats der Bibliothek; null: keine, die je übernommen wird (auch Dolby Vision). */
@@ -109,14 +110,14 @@ public final class Media3HlsRemuxer implements HlsRemux {
     /** Sammelt die Samples genau einer Spur. */
     static final class Collector implements TrackOutput {
         final int type;
-        final long corrUs;
+        final long corrUs, maxQueued;
         Format format;
         byte[] buf = new byte[64 * 1024];
         int len;
         final ArrayDeque<Sample> queue = new ArrayDeque<>();
         long queued, samples, minUs = Long.MAX_VALUE, maxUs = Long.MIN_VALUE;
 
-        Collector(int type, long corrUs) { this.type = type; this.corrUs = corrUs; }
+        Collector(int type, long corrUs, long maxQueued) { this.type = type; this.corrUs = corrUs; this.maxQueued = maxQueued; }
 
         @Override public void format(Format f) {
             if (format != null && !sameCodec(format, f)) throw new Reject("codec-change");
@@ -165,7 +166,7 @@ public final class Media3HlsRemuxer implements HlsRemux {
             samples++;
             minUs = Math.min(minUs, timeUs);
             maxUs = Math.max(maxUs, timeUs);
-            if (queued > QUEUE_BYTES) throw new Reject("interleave-queue");
+            if (queued > maxQueued) throw new Reject("interleave-queue");
         }
 
         Sample poll() { Sample s = queue.poll(); if (s != null) queued -= s.data.length; return s; }
@@ -182,9 +183,11 @@ public final class Media3HlsRemuxer implements HlsRemux {
         boolean done;
         int seeks;
         long videoCorrUs, audioCorrUs;
+        final long maxQueued;
 
-        Source(Concat data, boolean fmp4, boolean wantVideo, boolean wantAudio) throws IOException {
+        Source(Concat data, boolean fmp4, boolean wantVideo, boolean wantAudio, long maxQueued) throws IOException {
             this.data = data;
+            this.maxQueued = maxQueued;
             this.wantVideo = wantVideo;
             this.wantAudio = wantAudio;
             if (fmp4) {
@@ -206,11 +209,11 @@ public final class Media3HlsRemuxer implements HlsRemux {
         @Override public TrackOutput track(int id, int type) {
             if (type == C.TRACK_TYPE_VIDEO && wantVideo) {
                 if (video != null) throw new Reject("multiple-video");
-                return video = new Collector(type, videoCorrUs);
+                return video = new Collector(type, videoCorrUs, maxQueued);
             }
             if (type == C.TRACK_TYPE_AUDIO && wantAudio) {
                 if (audio != null) throw new Reject("multiple-audio");
-                return audio = new Collector(type, audioCorrUs);
+                return audio = new Collector(type, audioCorrUs, maxQueued);
             }
             return new DiscardingTrackOutput();   // ungewählter Ton in der Variante, Metadaten, Untertitel
         }
@@ -252,14 +255,19 @@ public final class Media3HlsRemuxer implements HlsRemux {
         FileOutputStream file = null;
         boolean ok = false;
         try {
-            Source v = new Source(vData, in.fmp4, true, aData == null);
+            // fMP4 mit Bild und Ton im selben Stück: dort liegen oft erst alle Bilder, dann der Ton (bei 4K schnell 50 MiB und
+            // mehr). Zwei Lesestellen in denselben Dateien, je eine für Bild und Ton, statt das ganze Stück im Speicher zu halten.
+            boolean twoReaders = aData == null && in.fmp4;
+            Source v = new Source(vData, in.fmp4, true, aData == null && !twoReaders, maxQueueBytes);
             sources.add(v);
-            Source a = aData == null ? null : new Source(aData, in.fmp4, false, true);
+            Source a = aData != null ? new Source(aData, in.fmp4, false, true, maxQueueBytes)
+                : twoReaders ? new Source(vData, true, false, true, maxQueueBytes) : null;
             if (a != null) sources.add(a);
             while (!ready(v, a)) {
                 check(cancelled);
                 boolean progressed = false;
-                for (Source s : sources) if (!s.done) { s.step(); progressed = true; }
+                // nur weiterlesen, wem noch etwas fehlt: sonst füllt das Bild die Warteschlange, bis der erste Ton kommt
+                for (Source s : sources) if (!s.done && (a == null || !filled(s == v ? s.video : s.audio))) { s.step(); progressed = true; }
                 if (!progressed) break;
             }
             Collector vc = v.video, ac = a != null ? a.audio : v.audio;
@@ -326,8 +334,10 @@ public final class Media3HlsRemuxer implements HlsRemux {
 
     private static boolean ready(Source v, Source a) {
         Collector vc = v.video, ac = a != null ? a.audio : v.audio;
-        return vc != null && vc.format != null && !vc.queue.isEmpty() && ac != null && ac.format != null && !ac.queue.isEmpty();
+        return filled(vc) && filled(ac);
     }
+
+    private static boolean filled(Collector c) { return c != null && c.format != null && !c.queue.isEmpty(); }
 
     private static void check(BooleanSupplier cancelled) throws HlsException {
         if (cancelled.getAsBoolean()) throw new HlsException("cancelled");

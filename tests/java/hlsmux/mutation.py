@@ -19,6 +19,8 @@ M = [
     (R, 'if (free < rt.maxMemory() * minFreeHeapFraction) throw new HlsException("memory");', ''),
     (R, 'if (ac == null || ac.format == null || ac.queue.isEmpty()) throw new HlsException("no-audio");', 'if (ac == null) throw new HlsException("remux");'),
     (R, 'if (!ok) out.delete();', ''),
+    (R, 'boolean twoReaders = aData == null && in.fmp4;', 'boolean twoReaders = false;'),
+    (R, 'if (queued > maxQueued) throw new Reject("interleave-queue");', ''),
     (R, 'if (v.samples != expected.videoSamples || a.samples != expected.audioSamples) throw new HlsException("verify-samples");', ''),
     (R, 'if (Math.abs(spanSeconds(v) - videoSeconds) > toleranceSeconds) throw new HlsException("verify-duration");', ''),
     (R, 'if (v == null || a == null || v.format == null || a.format == null) throw new HlsException("verify-tracks");', 'if (v == null) throw new HlsException("verify-tracks");'),

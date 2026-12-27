@@ -149,8 +149,32 @@ public final class TestMedia3Remux {
             fam("video/dolby-vision") == null && fam("audio/ac3") == null && fam("audio/eac3") == null && fam("audio/eac3-joc") == null
                 && fam("video/x-vnd.on2.vp8") == null && fam("audio/flac") == null && fam("audio/mpeg") == null && Media3HlsRemuxer.family(null) == null
                 && "hevc".equals(fam("video/hevc")) && "av1".equals(fam("video/av01")) && "vp9".equals(fam("video/x-vnd.on2.vp9")), "");
-        check("Warteschlange: 32 MiB bei kleinem, höchstens 96 MiB bei großem Heap",
-            Media3HlsRemuxer.queueLimit(128L << 20) == 32L << 20 && Media3HlsRemuxer.queueLimit(256L << 20) == (256L << 20) / 5 && Media3HlsRemuxer.queueLimit(2048L << 20) == 96L << 20, "");
+        // Bild und Ton im selben fMP4-Stück, erst alle Bilder, dann der Ton: Der Bedarf hängt an einzelnen Samples, nicht am Stück.
+        for (String n : new String[] {"fmp4_muxed", "fmp4_hevc_muxed"}) {
+            Case c = new Case(n);
+            long biggest = 0;
+            for (File f : c.video()) biggest = Math.max(biggest, f.length());
+            long limit = biggest / 4;
+            File o = new File(outDir, "queue-" + n + ".mp4");
+            HlsRemux.Result q;
+            try {
+                q = new Media3HlsRemuxer(all, Media3HlsRemuxer.MIN_FREE_HEAP_FRACTION, limit)
+                    .remux(new HlsRemux.Input(c.video(), c.audio(), true, 1_000_000), o, () -> false);
+            } catch (HlsException e) {
+                check(n + ": kommt mit einem Viertel des größten Stücks an Warteschlange aus", false, e.getMessage());
+                continue;
+            }
+            byte[] x = java.nio.file.Files.readAllBytes(o.toPath()), y = java.nio.file.Files.readAllBytes(new File(outDir, n + ".mp4").toPath());
+            int diff = 0;
+            for (int i = 0; i < Math.min(x.length, y.length); i++) if (x[i] != y[i]) diff++;
+            // zehn Zeitfelder zu vier Byte (Erstellung, Änderung) hängen an der Uhr, sonst ist alles gleich
+            check(n + ": kommt mit einem Viertel des größten Stücks an Warteschlange aus, Datei sonst gleich",
+                q.videoSamples > 0 && q.audioSamples > 0 && x.length == y.length && diff <= 40, "limit=" + limit + " diff=" + diff);
+        }
+        Case ts = new Case("ts_muxed");
+        File ot = new File(outDir, "neg-queue.mp4");
+        expect("Warteschlange voll: Abbruch ohne Datei", "interleave-queue", ot,
+            () -> new Media3HlsRemuxer(all, Media3HlsRemuxer.MIN_FREE_HEAP_FRACTION, 1024).remux(new HlsRemux.Input(ts.video(), ts.audio(), false, 1_000_000), ot, () -> false));
     }
 
     static String fam(String mime) { return Media3HlsRemuxer.family(new Format.Builder().setSampleMimeType(mime).build()); }

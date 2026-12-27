@@ -43,10 +43,12 @@ angenommen wurde nur H.264 mit AAC-LC. `HlsFormats` ist jetzt die eine Stelle, d
 - Reihenfolge bei gleicher Höhe: H.264, HEVC, AV1, VP9. Optionen nennen `"video":"avc|hevc|av1|vp9"`, wenn die Liste es angibt.
 - Status zusätzlich `"hlsv":{"v":1,"video":[…]}`. Die Plan-Diagnose nennt bei einem Fehler die Formate der Masterliste in
   festen Wörtern (`"formats":"hevc+ec3,none"`, höchstens sechs), nie Text aus der Liste. Alte Kadri-Versionen ignorieren beides.
-- Warteschlange je Spur jetzt 32 bis 96 MiB (ein Fünftel des Heaps): 4K-Stücke mit erst allen Bildern und dann dem Ton passen sonst nicht.
+- fMP4 mit Bild und Ton im selben Stück liest der Remuxer jetzt über zwei Lesestellen in denselben Dateien. Dort liegen oft
+  erst alle Bilder, dann der Ton. Mit einer Lesestelle musste das ganze Stück in die Warteschlange (32 MiB), bei 4K zu wenig.
 
 Nachweise (JVM, echte Media3-Klassen, Vergleich der Datei mit der Quelle): HEVC 8 und 10 Bit (HDR-Kennzeichnung bleibt) aus
-fMP4 und TS, AV1, VP9 + Opus, HE-AAC aus TS und fMP4. Offen: Gerätelauf mit echtem 4K-Material.
+fMP4 und TS, AV1, VP9 + Opus, HE-AAC aus TS und fMP4. Dazu einmalig ein künstlicher 4K-Film (HEVC, 45 Mbit/s, Stücke bis
+48 MB, Bild und Ton zusammen) mit 48 MiB Heap; TS mit 96 MiB. Offen: Gerätelauf.
 
 ## 3. Ablauf und Architektur
 
