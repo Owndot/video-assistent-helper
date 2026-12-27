@@ -9,6 +9,7 @@ import java.io.File;
 import java.io.IOException;
 
 import de.evp.helfer.hls.HlsEngine;
+import de.evp.helfer.hls.HlsFormats;
 import de.evp.helfer.hlsmux.Media3HlsRemuxer;
 import de.evp.helfer.net.SafeHttp;
 import de.evp.helfer.net.SafeHttpClient;
@@ -27,11 +28,14 @@ final class HlsDownloads {
 
     final HlsEngine engine;
     final boolean opus;
+    /** Bild- und Tonformate, die dieses Gerät abspielt und die deshalb übernommen werden. */
+    final HlsFormats formats;
 
     HlsDownloads(Context app, String dirName, SafeHttpClient http, Mp4Downloads store) throws IOException {
-        this.opus = opusSupported();
-        this.engine = new HlsEngine(http, store, store, new File(app.getNoBackupFilesDir(), dirName), new Media3HlsRemuxer(opus),
-            Mp4Downloads.SLOTS, opus, sampleBudget(Runtime.getRuntime().maxMemory()));
+        this.formats = deviceFormats();
+        this.opus = formats.opus;
+        this.engine = new HlsEngine(http, store, store, new File(app.getNoBackupFilesDir(), dirName), new Media3HlsRemuxer(formats),
+            Mp4Downloads.SLOTS, formats, sampleBudget(Runtime.getRuntime().maxMemory()));
         this.engine.setRetry(NetWatch.retry(app));       // P4c: begrenzte Wiederaufnahme mit Verbindungsüberwachung
         Mp4Downloads.resumable = id -> engine.canResumeLocal(id) || engine.canResumeStored(id);   // P2: auch aus dem Tresor
     }
@@ -56,6 +60,23 @@ final class HlsDownloads {
      */
     static long sampleBudget(long maxHeapBytes) {
         return Math.max(10_000, Math.min(MAX_SAMPLES, maxHeapBytes / 2 / HEAP_BYTES_PER_SAMPLE));
+    }
+
+    /**
+     * HEVC, AV1 und VP9 nur, wenn das Gerät einen Decoder dafür meldet: Die gespeicherte Datei soll hier auch laufen.
+     * Gefragt wird mit 1280×720 (die Größe prüft die Wiedergabe im Browser ohnehin selbst).
+     */
+    static HlsFormats deviceFormats() {
+        return new HlsFormats(videoSupported(MediaFormat.MIMETYPE_VIDEO_HEVC), Build.VERSION.SDK_INT >= 29 && videoSupported("video/av01"),
+            videoSupported(MediaFormat.MIMETYPE_VIDEO_VP9), opusSupported());
+    }
+
+    private static boolean videoSupported(String mime) {
+        try {
+            return new MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(MediaFormat.createVideoFormat(mime, 1280, 720)) != null;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** Opus nur ab Android 10 und nur, wenn das Gerät einen Opus-Decoder meldet (Abspielbarkeit der Ausgabe). */

@@ -351,6 +351,11 @@ public final class ChannelChecks {
             check(forms.equals(caps.substring(0, caps.length() - 1) + ",\"mp4dl\":{\"v\":1,\"forms\":" + level + "}}"), forms);
         }
         check(caps.equals(ControlCommands.statusJson("1.0", true, true, 3, 15, 0.5f, Boolean.FALSE, false, 0)), "status without mp4 changed");
+        java.util.List<String> fmt = java.util.List.of("avc", "hevc", "av1");
+        String video = ControlCommands.statusJson("1.0", true, true, 3, 15, 0.5f, Boolean.FALSE, false, 0, fmt);
+        check(video.equals(caps.substring(0, caps.length() - 1) + ",\"hlsv\":{\"v\":1,\"video\":[\"avc\",\"hevc\",\"av1\"]}}"), "status hls video formats: " + video);
+        check(caps.equals(ControlCommands.statusJson("1.0", true, true, 3, 15, 0.5f, Boolean.FALSE, false, 0, null)), "status without formats changed");
+        check(plain.equals(ControlCommands.statusJson("1.0", true, true, 3, 15, 0.5f, null, false, 0, fmt)), "formats without hls must not appear");
         passed++;
     }
 

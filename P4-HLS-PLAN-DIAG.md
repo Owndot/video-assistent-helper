@@ -25,6 +25,9 @@ Retries, Credentials, Proxywege oder Änderung von Quellbindung, Download-/Abbru
 | `audio_fetch` / `audio_parse` | Abruf / Verarbeitung einer separaten Audio-Medienliste |
 | `plan_build` | Zusammenstellen und Prüfen des Plans aus den verarbeiteten Listen |
 
+Ab App 1.0.26 zusätzlich `formats` (optional): Bild- und Tonformate der Masterliste in festen Wörtern, z. B. `hevc+ec3,none`
+(siehe [DOWNLOADS-P4B.md](DOWNLOADS-P4B.md), Abschnitt 2a). Nie Text aus der Liste.
+
 Die Diagnose gilt ausschließlich für fehlgeschlagenes `hlsplan`. Init/Segmente werden dort noch nicht
 geladen. Ein späterer Fehler bei `hlsstart`, Downloads oder Wiederaufnahme erhält dadurch **keine**
 genauere Ressourcenphase. Redirect-Ziele/Ketten werden nicht ausgegeben; ein Fehler nach Redirect

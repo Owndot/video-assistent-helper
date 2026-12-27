@@ -24,7 +24,13 @@ public interface HlsRemux {
     /** Messwerte des Remux (nur Zahlen, keine Adressen). */
     final class Result {
         public final long videoSamples, audioSamples, videoSpanUs, audioSpanUs;
+        /** Bild- und Tonformat der Quelle ("avc", "hevc", "av1", "vp9"; "aac", "opus"); null: nicht festgehalten. */
+        public final String videoFormat, audioFormat;
         public Result(long videoSamples, long audioSamples, long videoSpanUs, long audioSpanUs) {
+            this(videoSamples, audioSamples, videoSpanUs, audioSpanUs, null, null);
+        }
+        public Result(long videoSamples, long audioSamples, long videoSpanUs, long audioSpanUs, String videoFormat, String audioFormat) {
+            this.videoFormat = videoFormat; this.audioFormat = audioFormat;
             this.videoSamples = videoSamples; this.audioSamples = audioSamples; this.videoSpanUs = videoSpanUs; this.audioSpanUs = audioSpanUs;
         }
     }
@@ -36,7 +42,7 @@ public interface HlsRemux {
     Result remux(Input in, File out, BooleanSupplier cancelled) throws IOException, HlsException;
 
     /**
-     * Liest {@code out} erneut: genau eine H.264- und eine Tonspur, Sample-Anzahlen wie {@code expected}, Zeitstempel
+     * Liest {@code out} erneut: genau eine Bild- und eine Tonspur im Format der Quelle, Sample-Anzahlen wie {@code expected}, Zeitstempel
      * je Spur nicht fallend, Dauer je Spur ≈ Plan (± {@code toleranceSeconds}). Sonst {@link HlsException} "verify-…".
      */
     void verify(File out, Result expected, double videoSeconds, double audioSeconds, double toleranceSeconds, BooleanSupplier cancelled)

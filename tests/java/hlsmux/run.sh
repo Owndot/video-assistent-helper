@@ -48,7 +48,7 @@ for j in guava-33.7.2-android failureaccess-1.0.2 jspecify-1.0.0 checker-qual-3.
 ANDROID="$CACHE/android-all-16-robolectric-13921718-2.jar"
 javac -nowarn -d "$WORK/shim" -cp "$ANDROID" $(find "$HERE/shim" -name '*.java')
 SRC="${APP_SRC:-$ROOT/app/src/main/java}/de/evp/helfer"   # Mutationsproben setzen eine veränderte Kopie
-javac -nowarn -proc:none -d "$WORK/c" -cp "$ANDROID$CP" "$SRC"/hlsmux/*.java "$SRC"/hls/HlsException.java "$SRC"/hls/HlsRemux.java \
+javac -nowarn -proc:none -d "$WORK/c" -cp "$ANDROID$CP" "$SRC"/hlsmux/*.java "$SRC"/hls/HlsException.java "$SRC"/hls/HlsRemux.java "$SRC"/hls/HlsFormats.java "$SRC"/hls/HlsPlaylist.java "$SRC"/hls/HlsUri.java \
   "$HERE"/de/evp/helfer/hlsmux/*.java
 # Shims vor android-all (ersetzen native Teile); Heap bewusst klein: der Remux muss mit festen Puffern auskommen
 if [ "${HLSMUX_CAPTURE_ONLY:-0}" != 1 ]; then

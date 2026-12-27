@@ -43,6 +43,8 @@ final class HarnessDownloads implements DownloadStore, DirectDownloads.Listener 
     final de.evp.helfer.dl.JobSlots slots = new de.evp.helfer.dl.JobSlots(2, 4);
     /** P4b: echte HLS-Engine der App (null: aus – der Kanal lehnt hlsplan/hlsstart ab wie bei einem alten Helfer). */
     de.evp.helfer.hls.HlsEngine hls;
+    /** Nachgebildetes Gerät: spielt neben H.264 nur HEVC (kein AV1, VP9, Opus). */
+    static final de.evp.helfer.hls.HlsFormats FORMATS = new de.evp.helfer.hls.HlsFormats(true, false, false, false);
 
     /**
      * HLS an: echte {@link de.evp.helfer.hls.HlsEngine} (Pläne, Sitzungsbindung, Journal, Abruf über SafeHttpClient mit
@@ -53,7 +55,7 @@ final class HarnessDownloads implements DownloadStore, DirectDownloads.Listener 
     void enableHls(File stateDir, int mediaPort) throws Exception {
         if (hls != null) return;
         hls = new de.evp.helfer.hls.HlsEngine(LocalTestClients.loopback(mediaPort), this, this, new File(stateDir, "hls-jobs"), new ConcatRemux(),
-            slots, false, 1_000_000);
+            slots, FORMATS, 1_000_000);
         hls.setRetry(retry);
     }
 

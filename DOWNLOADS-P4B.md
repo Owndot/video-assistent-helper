@@ -23,11 +23,30 @@ Kadri (Branch `feature/c3-helper-mp4`, Draft-PR #11): `83afa8f` (P4b-7, Menü �
 
 ## 2. Umfang
 
-Unterstützt: VOD, unverschlüsselt, H.264 + AAC-LC (Opus nur ab Android 10 mit Decoder), MPEG-TS und fMP4, Ton im
-Videostrom oder als eigene Spur (EXT-X-MEDIA). Ausgeschlossen (klarer Grund, nie stiller Rückfall): DRM, AES-128,
-SAMPLE-AES, Live/EVENT, DASH, HEVC, HE-AAC, AC-3, Byte-Ranges, Discontinuities. Keine Neukodierung; fehlt der Ton
+Unterstützt: VOD, unverschlüsselt, H.264 + AAC (LC, HE), MPEG-TS und fMP4, Ton im Videostrom oder als eigene Spur
+(EXT-X-MEDIA). Ab App 1.0.26 zusätzlich HEVC, AV1 (ab Android 10) und VP9, jeweils nur mit einem Decoder auf dem Gerät,
+ebenso Opus (ab Android 10); siehe Abschnitt 2a. Ausgeschlossen (klarer Grund, nie stiller Rückfall): DRM, AES-128,
+SAMPLE-AES, Live/EVENT, DASH, Dolby Vision, AC-3/E-AC-3/AC-4, FLAC, Byte-Ranges, Discontinuities. Keine Neukodierung; fehlt der Ton
 einer gewählten Option, wird nicht ohne Ton gespeichert. `dlstart` und der C3-MP4-Weg sind unverändert (gleiche
 Tests grün).
+
+### 2a. Bild- und Tonformate (App 1.0.26)
+
+Anlass: Ein 4K-Stream wurde mit `no_supported_variant` abgelehnt. 4K gibt es bei vielen Servern nur in HEVC, AV1 oder VP9;
+angenommen wurde nur H.264 mit AAC-LC. `HlsFormats` ist jetzt die eine Stelle, die über Formate entscheidet:
+
+- H.264 und AAC (`mp4a.40.2`, `.5`, `.29`) immer. HEVC (Main, Main 10), AV1 (Main), VP9 (Profil 0 und 2) und Opus nur, wenn
+  `MediaCodecList` einen Decoder meldet – die gespeicherte Datei soll auf dem Gerät laufen.
+- Die Angabe in der Liste entscheidet nur über das Angebot. Der Remuxer prüft die tatsächlichen Spuren (`video_codec`,
+  `audio_codec`), die fertige Datei muss dasselbe Bild- und Tonformat tragen wie die Quelle (`verify_codec`).
+- Dolby-Ton bleibt abgelehnt: Der MP4-Schreiber (Media3 1.11.1) kann ihn nicht ablegen; ohne Ton wird nie gespeichert.
+- Reihenfolge bei gleicher Höhe: H.264, HEVC, AV1, VP9. Optionen nennen `"video":"avc|hevc|av1|vp9"`, wenn die Liste es angibt.
+- Status zusätzlich `"hlsv":{"v":1,"video":[…]}`. Die Plan-Diagnose nennt bei einem Fehler die Formate der Masterliste in
+  festen Wörtern (`"formats":"hevc+ec3,none"`, höchstens sechs), nie Text aus der Liste. Alte Kadri-Versionen ignorieren beides.
+- Warteschlange je Spur jetzt 32 bis 96 MiB (ein Fünftel des Heaps): 4K-Stücke mit erst allen Bildern und dann dem Ton passen sonst nicht.
+
+Nachweise (JVM, echte Media3-Klassen, Vergleich der Datei mit der Quelle): HEVC 8 und 10 Bit (HDR-Kennzeichnung bleibt) aus
+fMP4 und TS, AV1, VP9 + Opus, HE-AAC aus TS und fMP4. Offen: Gerätelauf mit echtem 4K-Material.
 
 ## 3. Ablauf und Architektur
 

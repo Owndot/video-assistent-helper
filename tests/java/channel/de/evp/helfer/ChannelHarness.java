@@ -50,7 +50,7 @@ public final class ChannelHarness implements ChannelServer.Host {
         @Override public synchronized void vol(float level) { vols++; step = Math.round(Math.max(0f, Math.min(1f, level)) * max); }
         @Override public synchronized void beat() { beats++; }
         @Override public synchronized void end() { ends++; overriding = false; bright = systemBright; }
-        @Override public synchronized String status() { return ControlCommands.statusJson("harness", true, false, step, max, bright, hls ? Boolean.FALSE : null, dash, mp4); }
+        @Override public synchronized String status() { return ControlCommands.statusJson("harness", true, false, step, max, bright, hls ? Boolean.FALSE : null, dash, mp4, HarnessDownloads.FORMATS.video()); }
         synchronized String describe() {
             return String.format(Locale.ROOT, "DEVICE bright=%.4f overriding=%b volStep=%d beats=%d ends=%d brights=%d vols=%d", bright, overriding, step, beats, ends, brights, vols);
         }

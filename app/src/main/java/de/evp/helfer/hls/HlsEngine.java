@@ -83,7 +83,7 @@ public final class HlsEngine implements de.evp.helfer.ControlCommands.HlsControl
     private final File root;
     private final HlsRemux remux;
     private final JobSlots slots;
-    private final boolean opusAllowed;
+    private final HlsFormats formats;
     private final long maxSamples;
     private final HlsJournal.Hooks hooks;
     private final Clock clock;
@@ -100,18 +100,28 @@ public final class HlsEngine implements de.evp.helfer.ControlCommands.HlsControl
 
     public HlsEngine(SafeHttpClient http, DownloadStore store, DirectDownloads.Listener listener, File root, HlsRemux remux,
             JobSlots slots, boolean opusAllowed, long maxSamples) throws IOException {
-        this(http, store, listener, root, remux, slots, opusAllowed, maxSamples, HlsJournal.Hooks.NONE, System::currentTimeMillis);
+        this(http, store, listener, root, remux, slots, HlsFormats.basic(opusAllowed), maxSamples, HlsJournal.Hooks.NONE, System::currentTimeMillis);
+    }
+
+    public HlsEngine(SafeHttpClient http, DownloadStore store, DirectDownloads.Listener listener, File root, HlsRemux remux,
+            JobSlots slots, HlsFormats formats, long maxSamples) throws IOException {
+        this(http, store, listener, root, remux, slots, formats, maxSamples, HlsJournal.Hooks.NONE, System::currentTimeMillis);
     }
 
     public HlsEngine(SafeHttpClient http, DownloadStore store, DirectDownloads.Listener listener, File root, HlsRemux remux,
             JobSlots slots, boolean opusAllowed, long maxSamples, HlsJournal.Hooks hooks, Clock clock) throws IOException {
+        this(http, store, listener, root, remux, slots, HlsFormats.basic(opusAllowed), maxSamples, hooks, clock);
+    }
+
+    public HlsEngine(SafeHttpClient http, DownloadStore store, DirectDownloads.Listener listener, File root, HlsRemux remux,
+            JobSlots slots, HlsFormats formats, long maxSamples, HlsJournal.Hooks hooks, Clock clock) throws IOException {
         this.http = http.withoutConnectionReuse();
         this.store = store;
         this.listener = listener;
         this.root = root;
         this.remux = remux;
         this.slots = slots;
-        this.opusAllowed = opusAllowed;
+        this.formats = formats;
         this.maxSamples = maxSamples;
         this.hooks = hooks;
         this.clock = clock;
@@ -230,10 +240,12 @@ public final class HlsEngine implements de.evp.helfer.ControlCommands.HlsControl
     private static final class PlanTrace {
         PlanPhase phase = PlanPhase.SOURCE_FETCH;
         int playlists;
+        String formats;                // Formate der Masterliste, feste Wörter (HlsFormats#summary)
     }
     private static String planFail(String reason, PlanTrace trace) {
         return "{\"ok\":false,\"reason\":\"" + code(reason) + "\",\"diag\":{\"v\":1,\"phase\":\""
-            + trace.phase.name().toLowerCase(Locale.ROOT) + "\",\"playlists\":" + trace.playlists + "}}";
+            + trace.phase.name().toLowerCase(Locale.ROOT) + "\",\"playlists\":" + trace.playlists
+            + (trace.formats == null ? "" : ",\"formats\":\"" + trace.formats + "\"") + "}}";
     }
 
     /** Master oder Medienliste laden, streng prüfen, Optionen bilden. */
@@ -244,7 +256,10 @@ public final class HlsEngine implements de.evp.helfer.ControlCommands.HlsControl
         HlsPlaylist.Parsed p = HlsPlaylist.parse(t.body, t.finalUrl);
         if (trace != null) { trace.playlists++; trace.phase = PlanPhase.SOURCE_OPTIONS; }
         String sha = hex(sha256(t.body));
-        if (p.master != null) return new Source(p.master, null, sha, HlsPlan.options(p.master, randomBytes(16), opusAllowed));
+        if (p.master != null) {
+            if (trace != null) trace.formats = HlsFormats.summary(p.master);
+            return new Source(p.master, null, sha, HlsPlan.options(p.master, randomBytes(16), formats));
+        }
         // Direkt eine Medienliste: genau eine Option, Ton in den Segmenten (Codecs prüft der Remuxer)
         HlsPlaylist.Variant v = new HlsPlaylist.Variant(0, 0, 0, 0, 0, null, null, t.finalUrl);
         List<HlsPlan.Option> one = Collections.singletonList(new HlsPlan.Option(

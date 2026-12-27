@@ -65,7 +65,7 @@ public final class TestHlsEngine {
         volatile String changedPath = null;        // diese Ressource liefert anderen Inhalt (anderer ETag)
         volatile String masterExtra = "";          // wird an Master angehängt (Playlist-Änderung)
         volatile String bandwidth = null;          // P4c-3: BANDWIDTH im Master ersetzen (z. B. massiv unterschätzte Bitrate)
-        volatile String failPath, invalidListPath, redirectPath;
+        volatile String failPath, invalidListPath, redirectPath, listPath, listBody;
         volatile int failStatus;
         // P4c: so viele volle Segmentabrufe beantwortet der Server mit 503 (vorübergehend überlastet)
         final AtomicInteger fail503 = new AtomicInteger(), answered503 = new AtomicInteger(), answered403 = new AtomicInteger(), requests = new AtomicInteger();
@@ -91,7 +91,7 @@ public final class TestHlsEngine {
 
         void reset() { fullGets.clear(); rangeGets.clear(); rangeMisses.clear(); rangeBroken.clear(); maxInFlight.set(0); delayMs = 0; chunked = false; changedPath = null; masterExtra = ""; bandwidth = null; etagMode = "strong"; token = "T1";
             fail503.set(0); answered503.set(0); answered403.set(0); on503 = null;
-            failPath = invalidListPath = redirectPath = null; failStatus = 0;
+            failPath = invalidListPath = redirectPath = listPath = listBody = null; failStatus = 0;
             requireReferer = null; refererResourcesOnly = crossHostResources = false; seen.clear(); }
 
         int full(String suffix) { int n = 0; for (Map.Entry<String, AtomicInteger> e : fullGets.entrySet()) if (e.getKey().endsWith(suffix)) n += e.getValue().get(); return n; }
@@ -129,6 +129,7 @@ public final class TestHlsEngine {
                 byte[] body = Files.readAllBytes(f.toPath());
                 if (rel.endsWith(".m3u8")) {
                     body = tokenize(new String(body, StandardCharsets.UTF_8), rel.endsWith("master.m3u8")).getBytes(StandardCharsets.UTF_8);
+                    if (rel.equals(listPath)) body = tokenize(listBody, true).getBytes(StandardCharsets.US_ASCII);
                     if (rel.equals(invalidListPath)) body = "PRIVATE-SYNTHETIC-NOT-A-PLAYLIST".getBytes(StandardCharsets.US_ASCII);
                     x.getResponseHeaders().set("Content-Type", "application/vnd.apple.mpegurl");
                     count(fullGets, rel);
@@ -841,6 +842,19 @@ public final class TestHlsEngine {
             "http_404".equals(field(redirected, "reason")) && "source_fetch".equals(field(redirected, "phase"))
             && "0".equals(field(redirected, "playlists")), redirected);
         noAddresses("Plan-Diagnose Redirect", r, redirected.replace("\"reason\":\"http_404\"", "\"reason\":\"status\""));
+        // Kein übernehmbares Format: welche Formate die Liste nennt, in festen Wörtern; mit Gerätenachweis klappt derselbe Plan
+        String head = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"PRIVATE-NAME\",URI=\"v1.m3u8\"\n";
+        s.reset(); s.listPath = "ts_sep/master.m3u8";
+        s.listBody = head + "#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=3840x2160,CODECS=\"hvc1.1.6.L153.90,mp4a.40.2\",AUDIO=\"a\"\nv0.m3u8\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=3840x2160,CODECS=\"PRIVATE-CODEC,ec-3\",AUDIO=\"a\"\nv0.m3u8\n";
+        String unsupported = r.engine.plan(PEER, BIND, s.url("ts_sep", "master.m3u8"));
+        check("Plan-Diagnose: kein übernehmbares Format nennt die Formate der Liste, sonst nichts",
+            "no_supported_variant".equals(field(unsupported, "reason")) && "source_options".equals(field(unsupported, "phase")) && "1".equals(field(unsupported, "playlists"))
+            && "hevc+aac,other+ec3".equals(field(unsupported, "formats")) && !unsupported.toLowerCase(java.util.Locale.ROOT).contains("private"), unsupported);
+        noAddresses("Plan-Diagnose Formate", r, unsupported);
+        HlsEngine hevc = new HlsEngine(r.http, r.store, r.events, new File(base, "plan-hevc-root"), r.remux, r.slots, new HlsFormats(true, false, false, false), 1_000_000, r.hooks, r.now::get);
+        String planned = hevc.plan(PEER, BIND, s.url("ts_sep", "master.m3u8"));
+        check("Mit HEVC-Nachweis: derselbe Plan nennt 2160p in HEVC", "true".equals(field(planned, "ok")) && planned.contains("\"height\":2160") && planned.contains("\"video\":\"hevc\"") && !planned.contains("ec3"), planned);
         s.reset();
         String good = r.engine.plan(PEER, BIND, s.url("ts_sep", "master.m3u8"));
         check("Plan-Diagnose: folgender Erfolg unverändert, keine alte Diagnose", "true".equals(field(good, "ok")) && !good.contains("\"diag\""), good);

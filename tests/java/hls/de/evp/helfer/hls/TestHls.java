@@ -88,7 +88,7 @@ public final class TestHls {
         check("URI: überlange Adresse abgelehnt", longRejected, "");
     }
 
-    static void negatives() {
+    static void negatives() throws Exception {
         Object[][] cases = {
             {"live (kein ENDLIST)", MEDIA_HEAD + "#EXTINF:4.0,\ns1.ts\n", "live"},
             {"EVENT ohne ENDLIST", "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:4,\na.ts\n", "live"},
@@ -149,16 +149,62 @@ public final class TestHls {
         check("Abgelehnt: ungültiges UTF-8", rejectBytes(new byte[] {'#', 'E', 'X', 'T', 'M', '3', 'U', '\n', (byte) 0xC3, (byte) 0x28}).equals("encoding"), "");
         check("Erlaubt: METHOD=NONE ohne weitere Attribute", "accepted".equals(reject(media("#EXT-X-KEY:METHOD=NONE\n"))), "");
         check("Erlaubt: Kommentare, PROGRAM-DATE-TIME, CRLF", "accepted".equals(reject(media("# hi\r\n#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00Z\r\n"))), "");
-        check("Codecs: H.264 + AAC-LC ok; HEVC, HE-AAC, AC-3, AV1 abgelehnt; Opus nur mit Nachweis",
+        check("Codecs ohne Gerätenachweis: H.264 + AAC (LC, HE) ok; HEVC, AC-3, AV1 abgelehnt; Opus nur mit Nachweis",
             "ok".equals(HlsPlaylist.codecClass("avc1.4d401f,mp4a.40.2", false)) && "codec".equals(HlsPlaylist.codecClass("hvc1.1.6.L93.B0,mp4a.40.2", false))
-                && "codec".equals(HlsPlaylist.codecClass("avc1.4d401f,mp4a.40.5", false)) && "codec".equals(HlsPlaylist.codecClass("avc1.4d401f,ac-3", false))
+                && "ok".equals(HlsPlaylist.codecClass("avc1.4d401f,mp4a.40.5", false)) && "codec".equals(HlsPlaylist.codecClass("avc1.4d401f,ac-3", false))
                 && "codec".equals(HlsPlaylist.codecClass("av01.0.04M.08", false)) && "codec".equals(HlsPlaylist.codecClass("avc1.4d401f,opus", false))
                 && "ok".equals(HlsPlaylist.codecClass("avc1.4d401f,opus", true)) && "unknown".equals(HlsPlaylist.codecClass(null, false)), "");
+        formats();
         check("DASH nur erkannt (ohne XML-Parser), HLS erkannt",
             "dash".equals(HlsPlan.classify("application/dash+xml", "<?xml version=\"1.0\"?><!DOCTYPE x [<!ENTITY e SYSTEM \"file:///etc/passwd\">]><MPD>".getBytes(StandardCharsets.ISO_8859_1)))
                 && "dash".equals(HlsPlan.classify("text/xml", "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\">".getBytes(StandardCharsets.ISO_8859_1)))
                 && "hls".equals(HlsPlan.classify("text/plain", "#EXTM3U\n".getBytes(StandardCharsets.ISO_8859_1)))
                 && "unknown".equals(HlsPlan.classify("video/mp4", new byte[] {0, 0, 0, 24, 'f', 't', 'y', 'p'})), "");
+    }
+
+    static HlsPlaylist.Master master(String... codecs) throws HlsException {
+        StringBuilder b = new StringBuilder("#EXTM3U\n");
+        for (int i = 0; i < codecs.length; i++) {
+            b.append("#EXT-X-STREAM-INF:BANDWIDTH=").append(1000 * (i + 1)).append(",RESOLUTION=3840x2160");
+            if (codecs[i] != null) b.append(",CODECS=\"").append(codecs[i]).append('"');
+            b.append("\nv").append(i).append(".m3u8\n");
+        }
+        return HlsPlaylist.parse(b.toString().getBytes(StandardCharsets.UTF_8), "https://cdn.example/m.m3u8").master;
+    }
+
+    /** Bild- und Tonformate: nur mit Nachweis des Geräts; Dolby & Co. nie; Diagnose nur mit festen Wörtern. */
+    static void formats() throws Exception {
+        HlsFormats all = new HlsFormats(true, true, true, true), none = HlsFormats.basic(false);
+        String[][] good = {
+            {"avc", "avc1.640033,mp4a.40.2"}, {"avc", "avc1.77.30,mp4a.40.2"}, {"avc", "avc3.640028,mp4a.40.29"},
+            {"hevc", "hvc1.1.6.L153.90,mp4a.40.2"}, {"hevc", "hev1.2.4.L153.B0,mp4a.40.5"}, {"hevc", "hvc1.1.4.L60.B01,mp4a.40.2"}, {"hevc", "HVC1.2.20000000.H183.B0.0.0.0.0.0, MP4A.40.2"}, {"hevc", "hvc1,mp4a.40.2"},
+            {"av1", "av01.0.13M.08,opus"}, {"av1", "av01.0.12M.10.0.110.09.16.09.0,mp4a.40.2"}, {"vp9", "vp09.00.51.08,opus"}, {"vp9", "vp09.02.51.10.01.09.16.09.00,mp4a.40.2"},
+            {"avc", "avc1.640033,mp4a.40.2,wvtt"}, {"hevc", "stpp.ttml.im1t,hvc1.1.6.L153.90"},
+        };
+        for (String[] g : good) {
+            check("Format " + g[1] + ": mit Nachweis ok als " + g[0], "ok".equals(all.check(g[1])) && g[0].equals(HlsFormats.videoOf(g[1])), all.check(g[1]) + " " + HlsFormats.videoOf(g[1]));
+            HlsFormats without = new HlsFormats(!g[0].equals("hevc"), !g[0].equals("av1"), !g[0].equals("vp9"), true);
+            check("Format " + g[1] + ": ohne Nachweis für " + g[0] + (g[0].equals("avc") ? " trotzdem ok" : " abgelehnt"), (g[0].equals("avc") ? "ok" : "codec").equals(without.check(g[1])), without.check(g[1]));
+        }
+        String[] bad = {"hvc1.1.6.L153.90,ec-3", "hvc1.1.6.L153.90,ac-3", "avc1.640033,ac-4", "dvh1.05.06,mp4a.40.2", "dvhe.08.07,mp4a.40.2", "dav1.10.09,mp4a.40.2", "avc1.640033,flac",
+            "avc1.640033,mp4a.40.34", "avc1.640033,mp4a.69", "avc1.640033,mp4a.40.42", "hvc1.4.10.L153.90,mp4a.40.2", "av01.1.12M.08,mp4a.40.2", "vp09.01.51.08,opus", "vp8,opus",
+            "avc1.640033,hvc1.1.6.L153.90,mp4a.40.2", "wvtt", "", ",", "hvc1.1.6.L153.90 onload=x,mp4a.40.2"};
+        for (String b : bad) check("Format abgelehnt trotz aller Nachweise: '" + b + "'", "codec".equals(all.check(b)), all.check(b));
+        check("Ohne Angabe: unbekannt (Prüfung nach dem Laden)", "unknown".equals(all.check(null)) && "unknown".equals(none.check(null)) && HlsFormats.videoOf(null) == null, "");
+
+        List<HlsPlan.Option> o = HlsPlan.options(master(null, "avc1.640033,mp4a.40.2", "hvc1.1.6.L153.90,mp4a.40.2", "av01.0.13M.08,mp4a.40.2", "vp09.00.51.08,opus", "hvc1.1.6.L153.90,ec-3"), new byte[] {7}, all);
+        StringBuilder order = new StringBuilder();
+        for (HlsPlan.Option x : o) order.append(x.video).append(' ');
+        check("Gleiche Höhe: H.264/ohne Angabe zuerst, dann HEVC, AV1, VP9, auch bei höherer Datenrate; Dolby-Ton nicht dabei", "avc null hevc av1 vp9 ".equals(order.toString()), order);
+        check("Option nennt das Bildformat; ohne Angabe kein Feld", o.get(2).describe().endsWith(",\"codecs\":\"ok\",\"video\":\"hevc\"}") && !o.get(1).describe().contains("\"video\""), o.get(2).describe());
+        String reason;
+        try { HlsPlan.options(master("hvc1.1.6.L153.90,mp4a.40.2"), new byte[] {7}, none); reason = "ok"; } catch (HlsException e) { reason = e.reason; }
+        check("Nur HEVC ohne Nachweis: no-supported-variant wie bisher", "no-supported-variant".equals(reason), reason);
+        String sum = HlsFormats.summary(master("hvc1.1.6.L153.90,ec-3", "hvc1.2.4.L153.B0,ec-3", null, "dvh1.05.06,ac-3", "https://private.invalid/x?tok=SECRET,mp4a.69", "avc1.640033,mp4a.40.2,wvtt"));
+        check("Diagnose: feste Wörter, ohne Doppelte, kein Text aus der Liste", "hevc+ec3,none,dolby_vision+ac3,other+mp4a_x,avc+aac+text".equals(sum), sum);
+        String many = HlsFormats.summary(master("avc1.640033", "hvc1", "av01", "vp09", "vp8", "dvh1.05.06", "flac", "ac-3"));
+        check("Diagnose: höchstens sechs Einträge, nur a–z, Ziffern, _ + ,", many.split(",").length == 6 && many.matches("[a-z0-9_+,]{1,160}"), many);
+        check("Status: Bildformate des Geräts", "[avc, hevc, av1, vp9]".equals(all.video().toString()) && "[avc]".equals(none.video().toString()) && "[avc, vp9]".equals(new HlsFormats(false, false, true, false).video().toString()), all.video());
     }
 
     static String rejectBytes(byte[] b) {

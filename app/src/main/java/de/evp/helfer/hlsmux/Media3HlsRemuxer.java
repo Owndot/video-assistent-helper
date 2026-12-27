@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.function.BooleanSupplier;
 
 import de.evp.helfer.hls.HlsException;
+import de.evp.helfer.hls.HlsFormats;
 import de.evp.helfer.hls.HlsRemux;
 
 /**
@@ -45,28 +46,48 @@ import de.evp.helfer.hls.HlsRemux;
  * gemeinsamer Abzug (kleinster erster Zeitstempel), nie je Spur einzeln. Ausgabe: {@link Mp4Muxer} (ein Index über die
  * ganze Datei; die fragmentierte Ausgabe ist auf API 26/29 nicht lesbar).
  *
- * <p>Streng: genau eine H.264-Spur und genau eine Tonspur (AAC; Opus nur, wenn das Gerät es nachweislich kann);
+ * <p>Streng: genau eine Bildspur (H.264; HEVC, AV1 und VP9 nur, wenn das Gerät sie nachweislich abspielt) und genau eine
+ * Tonspur (AAC; Opus ebenso nur mit Nachweis), siehe {@link HlsFormats};
  * verschlüsselte Samples, fremde Codecs, Codecwechsel, fehlender Ton → Abbruch ohne Ausgabe. Speicher: Sample ≤ 8 MiB,
- * Warteschlange je Spur ≤ 32 MiB, Sample-Budget je Auftrag (der Index von Mp4Muxer wächst je Sample), und bei
+ * Warteschlange je Spur ≤ 32 bis 96 MiB (je nach Heap), Sample-Budget je Auftrag (der Index von Mp4Muxer wächst je Sample), und bei
  * Speicherdruck Abbruch mit "memory" statt eines Absturzes. Abbruch wird zwischen jedem Leseschritt geprüft.
  */
 public final class Media3HlsRemuxer implements HlsRemux {
     public static final int MAX_SAMPLE_BYTES = 8 << 20;
-    public static final long MAX_QUEUE_BYTES = 32L << 20;
+    /** Wartende Samples einer Spur: mindestens so viel, mehr nur bei entsprechend großem Heap (4K-Stücke, in denen erst alle Bilder, dann der Ton liegen). */
+    public static final long MIN_QUEUE_BYTES = 32L << 20, MAX_QUEUE_BYTES = 96L << 20;
+    static long queueLimit(long maxHeap) { return Math.max(MIN_QUEUE_BYTES, Math.min(MAX_QUEUE_BYTES, maxHeap / 5)); }
+    private static final long QUEUE_BYTES = queueLimit(Runtime.getRuntime().maxMemory());
     static final int MAX_SEEKS = 16;
     /** Unter so viel freiem Heap (Anteil am Maximum) wird abgebrochen: der Rest bleibt für Muxer-Index und App. */
     static final double MIN_FREE_HEAP_FRACTION = 0.15;
     public static final int MEMORY_CHECK_EVERY = 2048;
 
-    private final boolean opusAllowed;
+    private final HlsFormats formats;
     private final double minFreeHeapFraction;
 
     public Media3HlsRemuxer(boolean opusAllowed) { this(opusAllowed, MIN_FREE_HEAP_FRACTION); }
 
+    public Media3HlsRemuxer(HlsFormats formats) { this(formats, MIN_FREE_HEAP_FRACTION); }
+
     /** {@code minFreeHeapFraction}: unter diesem freien Anteil des Java-Heaps bricht der Remux mit "memory" ab. */
-    public Media3HlsRemuxer(boolean opusAllowed, double minFreeHeapFraction) {
-        this.opusAllowed = opusAllowed;
+    public Media3HlsRemuxer(boolean opusAllowed, double minFreeHeapFraction) { this(HlsFormats.basic(opusAllowed), minFreeHeapFraction); }
+
+    public Media3HlsRemuxer(HlsFormats formats, double minFreeHeapFraction) {
+        this.formats = formats;
         this.minFreeHeapFraction = minFreeHeapFraction;
+    }
+
+    /** Familie (wie in {@link HlsFormats}) eines Formats der Bibliothek; null: keine, die je übernommen wird (auch Dolby Vision). */
+    static String family(Format f) {
+        String m = f == null ? null : f.sampleMimeType;
+        if (MimeTypes.VIDEO_H264.equals(m)) return "avc";
+        if (MimeTypes.VIDEO_H265.equals(m)) return "hevc";
+        if (MimeTypes.VIDEO_AV1.equals(m)) return "av1";
+        if (MimeTypes.VIDEO_VP9.equals(m)) return "vp9";
+        if (MimeTypes.AUDIO_AAC.equals(m)) return "aac";
+        if (MimeTypes.AUDIO_OPUS.equals(m)) return "opus";
+        return null;
     }
 
     /** Messwert: Java-Heap in Byte, der nach diesem Lauf noch belegt war (nur Diagnose). */
@@ -144,7 +165,7 @@ public final class Media3HlsRemuxer implements HlsRemux {
             samples++;
             minUs = Math.min(minUs, timeUs);
             maxUs = Math.max(maxUs, timeUs);
-            if (queued > MAX_QUEUE_BYTES) throw new Reject("interleave-queue");
+            if (queued > QUEUE_BYTES) throw new Reject("interleave-queue");
         }
 
         Sample poll() { Sample s = queue.poll(); if (s != null) queued -= s.data.length; return s; }
@@ -244,9 +265,9 @@ public final class Media3HlsRemuxer implements HlsRemux {
             Collector vc = v.video, ac = a != null ? a.audio : v.audio;
             if (vc == null || vc.format == null || vc.queue.isEmpty()) throw new HlsException("no-video");
             if (ac == null || ac.format == null || ac.queue.isEmpty()) throw new HlsException("no-audio");
-            if (!MimeTypes.VIDEO_H264.equals(vc.format.sampleMimeType)) throw new HlsException("video-codec");
-            String am = ac.format.sampleMimeType;
-            if (!MimeTypes.AUDIO_AAC.equals(am) && !(MimeTypes.AUDIO_OPUS.equals(am) && opusAllowed)) throw new HlsException("audio-codec");
+            String vf = family(vc.format), af = family(ac.format);
+            if (!formats.allows(vf)) throw new HlsException("video-codec");
+            if (!formats.allows(af)) throw new HlsException("audio-codec");
             long base = Math.min(vc.queue.peek().timeUs, ac.queue.peek().timeUs);
             file = new FileOutputStream(out);
             muxer = new Mp4Muxer.Builder(file).build();
@@ -284,7 +305,7 @@ public final class Media3HlsRemuxer implements HlsRemux {
             }
             lastHeapUsed = rt.totalMemory() - rt.freeMemory();
             ok = true;
-            return new Result(vc.samples, ac.samples, vc.maxUs - vc.minUs, ac.maxUs - ac.minUs);
+            return new Result(vc.samples, ac.samples, vc.maxUs - vc.minUs, ac.maxUs - ac.minUs, vf, af);
         } catch (Reject r) {
             throw new HlsException(r.reason);
         } catch (OutOfMemoryError e) {
@@ -385,9 +406,9 @@ public final class Media3HlsRemuxer implements HlsRemux {
             else throw new HlsException("verify-tracks");
         }
         if (v == null || a == null || v.format == null || a.format == null) throw new HlsException("verify-tracks");
-        if (!MimeTypes.VIDEO_H264.equals(v.format.sampleMimeType)) throw new HlsException("verify-codec");
-        String am = a.format.sampleMimeType;
-        if (!MimeTypes.AUDIO_AAC.equals(am) && !(MimeTypes.AUDIO_OPUS.equals(am) && opusAllowed)) throw new HlsException("verify-codec");
+        String vf = family(v.format), af = family(a.format);
+        if (!formats.allows(vf) || !formats.allows(af)) throw new HlsException("verify-codec");
+        if (expected.videoFormat != null && !expected.videoFormat.equals(vf) || expected.audioFormat != null && !expected.audioFormat.equals(af)) throw new HlsException("verify-codec");
         if (v.samples != expected.videoSamples || a.samples != expected.audioSamples) throw new HlsException("verify-samples");
         if (v.negative || a.negative || a.decreasing) throw new HlsException("verify-timestamps");
         // Spanne = letzter minus erster Zeitstempel; die Plandauer enthält zusätzlich die Dauer des letzten Samples.

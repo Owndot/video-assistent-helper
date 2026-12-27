@@ -28,14 +28,16 @@ public final class HlsPlan {
         public final HlsPlaylist.Variant variant;
         public final HlsPlaylist.Rendition audio;
         public final String codecClass;
+        public final String video;      // Bildformat laut Liste ("avc", "hevc", "av1", "vp9"); null: nicht angegeben
         Option(String id, HlsPlaylist.Variant variant, HlsPlaylist.Rendition audio, String codecClass) {
             this.id = id; this.variant = variant; this.audio = audio; this.codecClass = codecClass;
+            this.video = HlsFormats.videoOf(variant.codecs);
         }
         /** Was über den Kanal darf: keine Adresse, keine Gruppen-IDs, Texte begrenzt und bereinigt. */
         public String describe() {
             return "{\"id\":\"" + id + "\",\"height\":" + variant.height + ",\"width\":" + variant.width + ",\"bandwidth\":" + variant.bandwidth
                 + ",\"audio\":" + (audio == null ? "\"muxed\"" : "{\"lang\":\"" + clean(audio.language, 16) + "\",\"name\":\"" + clean(audio.name, 32) + "\"}")
-                + ",\"codecs\":\"" + codecClass + "\"}";
+                + ",\"codecs\":\"" + codecClass + "\"" + (video == null ? "" : ",\"video\":\"" + video + "\"") + "}";
         }
     }
 
@@ -55,11 +57,15 @@ public final class HlsPlan {
      * {@code salt} ist pro Plan-Generation zufällig: IDs sind nicht über Generationen hinweg wiederverwendbar.
      */
     public static List<Option> options(HlsPlaylist.Master m, byte[] salt, boolean opusAllowed) throws HlsException {
+        return options(m, salt, HlsFormats.basic(opusAllowed));
+    }
+
+    public static List<Option> options(HlsPlaylist.Master m, byte[] salt, HlsFormats formats) throws HlsException {
         List<Option> out = new ArrayList<>();
         List<HlsPlaylist.Variant> vs = new ArrayList<>(m.variants);
-        vs.sort(Comparator.comparingInt((HlsPlaylist.Variant v) -> -v.height).thenComparingInt(v -> -v.bandwidth));
+        vs.sort(Comparator.comparingInt((HlsPlaylist.Variant v) -> -v.height).thenComparingInt(v -> rank(HlsFormats.videoOf(v.codecs))).thenComparingInt(v -> -v.bandwidth));
         for (HlsPlaylist.Variant v : vs) {
-            String cc = HlsPlaylist.codecClass(v.codecs, opusAllowed);
+            String cc = formats.check(v.codecs);
             if (!"ok".equals(cc) && !"unknown".equals(cc)) continue;
             if (v.audioGroup == null) { add(out, salt, v, null, cc); continue; }
             boolean any = false;
@@ -72,6 +78,11 @@ public final class HlsPlan {
         }
         if (out.isEmpty()) throw new HlsException("no-supported-variant");
         return Collections.unmodifiableList(out);
+    }
+
+    /** Bei gleicher Höhe zuerst, was die meisten Geräte und Programme abspielen. */
+    private static int rank(String video) {
+        return video == null || video.equals("avc") ? 0 : video.equals("hevc") ? 1 : video.equals("av1") ? 2 : 3;
     }
 
     private static void add(List<Option> out, byte[] salt, HlsPlaylist.Variant v, HlsPlaylist.Rendition r, String cc) throws HlsException {

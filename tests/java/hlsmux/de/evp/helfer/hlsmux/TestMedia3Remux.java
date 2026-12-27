@@ -11,7 +11,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 
+import androidx.media3.common.Format;
 import de.evp.helfer.hls.HlsException;
+import de.evp.helfer.hls.HlsFormats;
 import de.evp.helfer.hls.HlsRemux;
 
 /**
@@ -76,14 +78,17 @@ public final class TestMedia3Remux {
         outDir = new File(args[1]);
         outDir.mkdirs();
         analyzer = args[2];
-        String[] names = {"ts_muxed", "ts_sep", "ts_sep_offset", "ts_multi", "fmp4_muxed", "fmp4_sep", "fmp4_sep_offset", "fmp4_sep_voffset", "fmp4_sep_noedts", "fmp4_opus_sep"};
+        String[] names = {"ts_muxed", "ts_sep", "ts_sep_offset", "ts_multi", "fmp4_muxed", "fmp4_sep", "fmp4_sep_offset", "fmp4_sep_voffset", "fmp4_sep_noedts", "fmp4_opus_sep",
+            "fmp4_hevc_sep", "fmp4_hevc_muxed", "fmp4_hevc10_sep", "ts_hevc_muxed", "fmp4_av1_sep", "fmp4_vp9_opus_sep", "ts_he_muxed", "fmp4_he_sep"};
         for (String n : names) {
             Case c = new Case(n);
+            if (n.contains("_he_") && !c.dir.isDirectory()) { System.out.println("INFO " + n + " nicht vorhanden (fdkaac fehlt) – übersprungen"); continue; }
             File out = new File(outDir, n + ".mp4");
-            Media3HlsRemuxer m = new Media3HlsRemuxer(n.contains("opus"));
+            Media3HlsRemuxer m = new Media3HlsRemuxer(formats(n));
             try {
                 HlsRemux.Result r = m.remux(new HlsRemux.Input(c.video(), c.audio(), c.fmp4(), 1_000_000), out, () -> false);
                 m.verify(out, r, c.vs(), c.as(), 4.0, () -> false);
+                check(n + ": Bild- und Tonformat festgehalten", videoOf(n).equals(r.videoFormat) && (n.contains("opus") ? "opus" : "aac").equals(r.audioFormat), r.videoFormat + "/" + r.audioFormat);
                 String a = analyze(c, out);
                 check(n + ": Remux + Prüfung ok, Analyse gegen die Quelle (Bilder, Dauer, A/V-Versatz) PASS", a.startsWith("PASS"), a.length() > 600 ? a.substring(0, 600) : a);
                 System.out.println("      " + n + " v=" + r.videoSamples + " a=" + r.audioSamples + " bytes=" + out.length() + " " + extract(a));
@@ -92,10 +97,63 @@ public final class TestMedia3Remux {
             }
         }
         negatives();
+        formatsOnlyWithProof();
         longFixture();
         System.out.println("RESULT hlsmux passed=" + passed + " failed=" + failed);
         System.exit(failed == 0 ? 0 : 1);
     }
+
+    static String videoOf(String n) { return n.contains("hevc") ? "hevc" : n.contains("av1") ? "av1" : n.contains("vp9") ? "vp9" : "avc"; }
+
+    /** Nur das eine Format, das die Fixture braucht: So fällt auch auf, wenn eines das andere mit freischaltet. */
+    static HlsFormats formats(String n) {
+        String v = videoOf(n);
+        return new HlsFormats(v.equals("hevc"), v.equals("av1"), v.equals("vp9"), n.contains("opus"));
+    }
+
+    static String ffprobe(File f, String entries) throws Exception {
+        Process p = new ProcessBuilder("ffprobe", "-v", "error", "-show_entries", entries, "-of", "default=nw=1", f.getPath()).redirectErrorStream(true).start();
+        String s = new String(p.getInputStream().readAllBytes()).replace('\n', ' ').trim();
+        p.waitFor();
+        return s;
+    }
+
+    /** HEVC, AV1, VP9: nur mit Gerätenachweis; Dolby-Ton nie; die Datei muss das Format der Quelle tragen. */
+    static void formatsOnlyWithProof() throws Exception {
+        HlsFormats all = new HlsFormats(true, true, true, true);
+        String[][] cases = {{"fmp4_hevc_sep", "hevc"}, {"ts_hevc_muxed", "hevc"}, {"fmp4_av1_sep", "av1"}, {"fmp4_vp9_opus_sep", "vp9"}};
+        for (String[] x : cases) {
+            Case c = new Case(x[0]);
+            File o = new File(outDir, "neg-" + x[0] + ".mp4");
+            HlsFormats without = new HlsFormats(!x[1].equals("hevc"), !x[1].equals("av1"), !x[1].equals("vp9"), true);
+            expect(x[0] + " ohne Gerätenachweis für " + x[1], "video-codec", o,
+                () -> new Media3HlsRemuxer(without).remux(new HlsRemux.Input(c.video(), c.audio(), c.fmp4(), 1_000_000), o, () -> false));
+        }
+        Case ec3 = new Case("ts_ec3_muxed");
+        File oe = new File(outDir, "neg-ec3.mp4");
+        expect("Dolby-Ton (E-AC-3): abgelehnt, nie stumm weggelassen", "audio-codec", oe,
+            () -> new Media3HlsRemuxer(all).remux(new HlsRemux.Input(ec3.video(), ec3.audio(), false, 1_000_000), oe, () -> false));
+        File hevc = new File(outDir, "fmp4_hevc_sep.mp4"), avc = new File(outDir, "fmp4_sep.mp4");
+        Case h = new Case("fmp4_hevc_sep");
+        Media3HlsRemuxer m = new Media3HlsRemuxer(all);
+        HlsRemux.Result r = m.remux(new HlsRemux.Input(h.video(), h.audio(), true, 1_000_000), hevc, () -> false);
+        expect("Prüfung: Ausgabe in HEVC ohne Gerätenachweis", "verify-codec", null, () -> new Media3HlsRemuxer(false).verify(hevc, r, h.vs(), h.as(), 4.0, () -> false));
+        expect("Prüfung: Ausgabe hat ein anderes Bildformat als die Quelle", "verify-codec", null, () -> m.verify(avc, r, h.vs(), h.as(), 4.0, () -> false));
+        expect("Prüfung: Ausgabe hat ein anderes Tonformat als die Quelle", "verify-codec", null,
+            () -> m.verify(hevc, new HlsRemux.Result(r.videoSamples, r.audioSamples, 0, 0, "hevc", "opus"), h.vs(), h.as(), 4.0, () -> false));
+        String tag = ffprobe(hevc, "stream=codec_tag_string");
+        check("HEVC steht als hvc1 in der Datei (Galerie, Windows, Apple)", tag.contains("hvc1"), tag);
+        String hdr = ffprobe(new File(outDir, "fmp4_hevc10_sep.mp4"), "stream=pix_fmt,color_transfer,color_primaries,color_space");
+        check("10 Bit und HDR-Kennzeichnung bleiben erhalten", hdr.contains("yuv420p10le") && hdr.contains("smpte2084") && hdr.contains("bt2020"), hdr);
+        check("Familien: Dolby Vision, AC-3, VP8 und Unbekanntes gehören zu keiner",
+            fam("video/dolby-vision") == null && fam("audio/ac3") == null && fam("audio/eac3") == null && fam("audio/eac3-joc") == null
+                && fam("video/x-vnd.on2.vp8") == null && fam("audio/flac") == null && fam("audio/mpeg") == null && Media3HlsRemuxer.family(null) == null
+                && "hevc".equals(fam("video/hevc")) && "av1".equals(fam("video/av01")) && "vp9".equals(fam("video/x-vnd.on2.vp9")), "");
+        check("Warteschlange: 32 MiB bei kleinem, höchstens 96 MiB bei großem Heap",
+            Media3HlsRemuxer.queueLimit(128L << 20) == 32L << 20 && Media3HlsRemuxer.queueLimit(256L << 20) == (256L << 20) / 5 && Media3HlsRemuxer.queueLimit(2048L << 20) == 96L << 20, "");
+    }
+
+    static String fam(String mime) { return Media3HlsRemuxer.family(new Format.Builder().setSampleMimeType(mime).build()); }
 
     static String extract(String analyzerOut) {
         int i = analyzerOut.indexOf("\"output\"");

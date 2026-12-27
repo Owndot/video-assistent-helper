@@ -355,17 +355,6 @@ public final class HlsPlaylist {
         return new Media(target, map, segs);
     }
 
-    /** Codec-Klasse einer CODECS-Angabe für das erste Profil: "ok", "unknown" (fehlt – nach Extraktion prüfen) oder Grund. */
-    public static String codecClass(String codecs, boolean opusAllowed) {
-        if (codecs == null) return "unknown";
-        if (codecs.isEmpty()) return "codec";
-        for (String c : codecs.split(",")) {
-            String x = c.trim().toLowerCase(Locale.ROOT);
-            if (x.startsWith("avc1.") && x.matches("avc1\\.[0-9a-f]{6}")) continue;
-            if (x.equals("mp4a.40.2")) continue;
-            if (x.equals("opus") && opusAllowed) continue;
-            return "codec";
-        }
-        return "ok";
-    }
+    /** Codec-Klasse einer CODECS-Angabe: "ok", "unknown" (fehlt – nach Extraktion prüfen) oder "codec" ({@link HlsFormats}). */
+    public static String codecClass(String codecs, boolean opusAllowed) { return HlsFormats.basic(opusAllowed).check(codecs); }
 }

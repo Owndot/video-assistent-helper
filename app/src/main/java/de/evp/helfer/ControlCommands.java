@@ -224,6 +224,15 @@ public final class ControlCommands {
         return forms > 0 ? s.substring(0, s.length() - 1) + ",\"mp4dl\":{\"v\":1,\"forms\":" + forms + "}}" : s;
     }
 
+    /**
+     * Wie oben; {@code hlsVideo} nicht null: zusätzlich {@code "hlsv":{"v":1,"video":["avc","hevc",…]}} – die Bildformate, die HLS-Downloads
+     * auf diesem Gerät übernehmen (H.264 immer). Alte Kadri-Versionen ignorieren das Feld.
+     */
+    public static String statusJson(String appVersion, boolean overlay, boolean write, int volStep, int volMax, float bright, Boolean hlsOpus, boolean dash, int forms, java.util.List<String> hlsVideo) {
+        String s = statusJson(appVersion, overlay, write, volStep, volMax, bright, hlsOpus, dash, forms);
+        return hlsOpus == null || hlsVideo == null ? s : s.substring(0, s.length() - 1) + ",\"hlsv\":{\"v\":1,\"video\":[\"" + String.join("\",\"", hlsVideo) + "\"]}}";
+    }
+
     private static String statusJsonBase(String appVersion, boolean overlay, boolean write, int volStep, int volMax, float bright) {
         String app = appVersion == null ? "?" : appVersion.replaceAll("[^0-9A-Za-z.+-]", "");
         if (app.length() > 32) app = app.substring(0, 32);

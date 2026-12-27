@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # P4a: checks one remuxed MP4 against the HLS source it came from (needs ffmpeg/ffprobe on the host).
 # Content-based: every 2 s the source shows a white frame and starts a 1 kHz beep at the same instant (make-fixtures.sh).
-#   - exactly one H.264 video and one audio stream of the expected codec (no silent video-only output)
+#   - exactly one video stream in the format of the source and one audio stream of the expected codec (no silent video-only output)
 #   - durations and video frame count equal to the source (+-0.15 s / exact frames)
 #   - full decode without errors
 #   - every flash present; beep-minus-flash offset of the output equals the source's within 30 ms (A/V sync)
@@ -80,7 +80,7 @@ def main():
                     'sync_offset_ms': round(median(oo) * 1000, 1) if oo else None,
                     'sync_spread_ms': round((max(oo) - min(oo)) * 1000, 1) if oo else None}}
     fails = []
-    if len(ov) != 1 or ov[0]['codec_name'] != 'h264': fails.append('output video stream')
+    if len(ov) != 1 or ov[0]['codec_name'] != sv[0]['codec_name']: fails.append('output video stream')
     if len(oa) != 1 or oa[0]['codec_name'] != audio: fails.append('output audio stream (%s expected)' % audio)
     # --duration: erwartete Gesamtdauer, wenn sie nicht der von ffmpeg gelesenen HLS-Quelle entspricht (z. B. Video beginnt
     # später als der Ton: die MP4-Ausgabe reicht vom ersten Ton- bis zum letzten Video-/Ton-Sample)

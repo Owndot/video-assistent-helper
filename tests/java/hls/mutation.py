@@ -4,6 +4,13 @@
 import os, shutil, subprocess, sys, tempfile
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.join(here, '..', '..', '..'); src = os.path.join(root, 'app', 'src', 'main', 'java')
 M = [
+    # App 1.0.26: Bild- und Tonformate nur mit Gerätenachweis, Dolby nie, Diagnose nur feste Wörter
+    ('de/evp/helfer/hls/HlsFormats.java', 'case "hevc": return hevc;', 'case "hevc": return true;'),
+    ('de/evp/helfer/hls/HlsFormats.java', 'case "av1": return av1;', 'case "av1": return vp9;'),
+    ('de/evp/helfer/hls/HlsFormats.java', 'if (!allows(f)) return "codec";', 'if (f != null && !allows(f)) return "codec";'),
+    ('de/evp/helfer/hls/HlsFormats.java', "if (v != null && !v.equals(f)) return \"codec\";   // zwei verschiedene Bildformate in einer Variante", ''),
+    ('de/evp/helfer/hls/HlsFormats.java', 'default: return "other";', 'default: return p;'),
+    ('de/evp/helfer/hls/HlsPlan.java', '.thenComparingInt(v -> rank(HlsFormats.videoOf(v.codecs)))', ''),
     ('de/evp/helfer/hls/HlsPlaylist.java', 'if (!"NONE".equals(enumerated(a, "METHOD")) || a.size() != 1) throw new HlsException("encrypted");', ''),
     ('de/evp/helfer/hls/HlsPlaylist.java', 'if (!endList) throw new HlsException("live");', ''),
     ('de/evp/helfer/hls/HlsPlaylist.java', 'REJECTED.put("EXT-X-DISCONTINUITY", "discontinuity");', ''),

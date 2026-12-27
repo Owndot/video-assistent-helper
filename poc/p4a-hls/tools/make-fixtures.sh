@@ -48,6 +48,27 @@ mkdir -p "$OUT/ts_long600"
     -t 600 -map 0:v -map 1:a -c:v libx264 -profile:v main -preset ultrafast -crf 45 -g 50 -bf 2 -threads 1 -c:a aac -b:a 16k -ac 1 \
     -fflags +bitexact -map_metadata -1 -f hls -hls_time 6 -hls_playlist_type vod -hls_segment_type mpegts -hls_segment_filename 's%v_%03d.ts' \
     -var_stream_map 'v:0,agroup:aud a:0,agroup:aud,default:yes' -master_pl_name master.m3u8 'v%v.m3u8' )
+# 8: HEVC (8 and 10 bit, hvc1 and hev1), AV1 and VP9 in fMP4, HEVC in TS: taken over without re-encoding where the device plays them
+X265=(-c:v libx265 -preset ultrafast -crf 32 -x265-params 'keyint=50:min-keyint=50:scenecut=0:bframes=2:open-gop=0:log-level=error:info=0')
+hls fmp4_hevc_sep fmp4 -map 0:v -map 1:a "${X265[@]}" -tag:v hvc1 "${AAC[@]}" -var_stream_map 'v:0,agroup:aud a:0,agroup:aud,default:yes'
+hls fmp4_hevc_muxed fmp4 -map 0:v -map 1:a "${X265[@]}" -tag:v hev1 "${AAC[@]}" -var_stream_map 'v:0,a:0'
+hls fmp4_hevc10_sep fmp4 -map 0:v -map 1:a -pix_fmt yuv420p10le -color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc "${X265[@]}" -tag:v hvc1 "${AAC[@]}" \
+  -var_stream_map 'v:0,agroup:aud a:0,agroup:aud,default:yes'
+hls ts_hevc_muxed mpegts -map 0:v -map 1:a "${X265[@]}" "${AAC[@]}" -var_stream_map 'v:0,a:0'
+hls fmp4_av1_sep fmp4 -map 0:v -map 1:a -c:v libsvtav1 -preset 12 -crf 45 -g 50 -svtav1-params 'scd=0:lp=1' "${AAC[@]}" -var_stream_map 'v:0,agroup:aud a:0,agroup:aud,default:yes'
+hls fmp4_vp9_opus_sep fmp4 -map 0:v -map 1:a -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 200k -g 50 -keyint_min 50 -threads 1 \
+  -c:a libopus -b:a 48k -ac 2 -ar 48000 -var_stream_map 'v:0,agroup:aud a:0,agroup:aud,default:yes'
+# 9: Dolby audio (E-AC-3), which the MP4 writer cannot store: must be refused, never dropped silently
+hls ts_ec3_muxed mpegts -map 0:v -map 1:a "${X264[@]}" -c:a eac3 -b:a 96k -ac 2 -ar 48000 -var_stream_map 'v:0,a:0'
+# 10: HE-AAC (SBR), in TS with implicit signalling and in fMP4; only where the fdkaac encoder is installed (ffmpeg has none)
+if command -v fdkaac > /dev/null; then
+  ffmpeg "${COMMON[@]}" -f lavfi -i "$A" -t "$DUR" "$OUT/he.wav"
+  fdkaac -S -p 5 -b 48000 -f 2 -o "$OUT/he.aac" "$OUT/he.wav"
+  SRC=(-f lavfi -i "$V" -i "$OUT/he.aac" -t "$DUR")
+  hls ts_he_muxed mpegts -map 0:v -map 1:a "${X264[@]}" -c:a copy -var_stream_map 'v:0,a:0'
+  hls fmp4_he_sep fmp4 -map 0:v -map 1:a "${X264[@]}" -c:a copy -bsf:a aac_adtstoasc -var_stream_map 'v:0,agroup:aud a:0,agroup:aud,default:yes'
+  rm "$OUT/he.wav" "$OUT/he.aac"
+fi
 # ffmpeg writes CODECS only for some layouts; keep its playlists unchanged (the parser must cope with what exists)
 find "$OUT" -type f | sort | while read -r f; do printf '%s %s\n' "$(sha256sum < "$f" | cut -c1-16)" "${f#$OUT/}"; done > "$OUT/FILES.txt"
 du -sh "$OUT"
